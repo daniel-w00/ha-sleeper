@@ -25,7 +25,8 @@ core integration.
 
 - Python venv in `.venv` managed by `uv`. HA is **pinned to the production instance's
   version** in `requirements-dev.txt` together with the matching
-  `pytest-homeassistant-custom-component`. Bump both together, on purpose.
+  `pytest-homeassistant-custom-component`. Bump both and the
+  constraints URL there together, on purpose.
 - Dev HA: `scripts/develop` → http://localhost:8123. IDE debug configs exist for VS Code
   (`.vscode/launch.json`) and PyCharm (`.run/`). Both IDEs are first-class; keep IDE-specific
   files thin.
