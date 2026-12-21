@@ -319,6 +319,7 @@ class SleeperRoster:
     roster_id: int
     league_id: str
     owner_id: str | None
+    co_owners: tuple[str, ...]
     players: tuple[str, ...]
     starters: tuple[str, ...]
     reserve: tuple[str, ...]
@@ -340,6 +341,7 @@ class SleeperRoster:
             roster_id=int(data["roster_id"]),
             league_id=str(data["league_id"]),
             owner_id=_optional_str(data.get("owner_id")),
+            co_owners=_str_tuple(data.get("co_owners")),
             players=_str_tuple(data.get("players")),
             starters=_str_tuple(data.get("starters")),
             reserve=_str_tuple(data.get("reserve")),
@@ -353,6 +355,10 @@ class SleeperRoster:
             waiver_budget_used=int(settings.get("waiver_budget_used", 0)),
             total_moves=int(settings.get("total_moves", 0)),
         )
+
+    def is_managed_by(self, user_id: str) -> bool:
+        """Return whether a user owns or co-owns the roster."""
+        return user_id == self.owner_id or user_id in self.co_owners
 
     @property
     def record(self) -> str:

@@ -473,8 +473,15 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
             users=self._league_users.get(league.league_id, ()),
             matchups=matchups,
             week=state.week,
+            # An own roster comes before one the account only co-owns.
             my_roster=next(
-                (roster for roster in rosters if roster.owner_id == self.user_id),
+                (
+                    roster
+                    for roster in sorted(
+                        rosters, key=lambda roster: roster.owner_id != self.user_id
+                    )
+                    if roster.is_managed_by(self.user_id)
+                ),
                 None,
             ),
             player_lookup=self.players.get,

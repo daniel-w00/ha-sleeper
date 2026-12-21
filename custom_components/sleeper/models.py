@@ -165,8 +165,8 @@ class SleeperLeagueData:
     """Everything the entities of one league consume.
 
     All derived values are computed from the API models here so the entities
-    stay trivial. ``my_roster`` is ``None`` if the account owns no roster in
-    the league (it left, or is a commissioner without a team).
+    stay trivial. ``my_roster`` is the roster the account owns or co-owns,
+    ``None`` if there is none (it left, or is a commissioner without a team).
     """
 
     league: SleeperLeague
@@ -407,12 +407,14 @@ class SleeperLeagueData:
         return None if since is None else since + draft.pick_timer
 
     def pick_is_mine(self, pick: SleeperDraftPick) -> bool:
-        """Return whether the account made a pick."""
+        """Return whether the account's team made a pick."""
         if self.my_roster is None:
             return False
         if pick.roster_id is not None:
             return pick.roster_id == self.my_roster.roster_id
-        return pick.picked_by == self.my_roster.owner_id
+        return pick.picked_by is not None and self.my_roster.is_managed_by(
+            pick.picked_by
+        )
 
     @property
     def standings(self) -> tuple[SleeperRoster, ...]:

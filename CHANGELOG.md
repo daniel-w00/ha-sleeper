@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Teams you co-own are recognised as yours. Before, all team entities were `unknown` for
+  co-owners. The team name and picture are the main owner's.
+
 ### Changed
 
 - The starters attribute of **Matchup points** is no longer stored in the history database;

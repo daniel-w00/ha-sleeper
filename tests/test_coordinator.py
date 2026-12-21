@@ -57,6 +57,7 @@ from .conftest import (
     drafting_picks,
     games_fixture,
     matchups_for,
+    rosters_for,
 )
 
 
@@ -1487,3 +1488,47 @@ async def test_projection_and_game_requests(
     assert projections.await_args is not None
     assert projections.await_args.args[2] == 2
     assert len(projections.await_args.args[3]) == len(starters)
+
+
+@pytest.mark.parametrize(
+    ("owned", "co_owned", "expected"),
+    [((), (5,), 5), ((5,), (1,), 5), ((), (), None)],
+)
+async def test_co_owned_roster(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+    owned: tuple[int, ...],
+    co_owned: tuple[int, ...],
+    expected: int | None,
+) -> None:
+    """Test a co-owned roster is the account's, unless it owns one itself."""
+    mock_client.get_rosters.side_effect = lambda league_id: tuple(
+        replace(
+            roster,
+            owner_id=TEST_USER_ID if roster.roster_id in owned else "999",
+            co_owners=(TEST_USER_ID,) if roster.roster_id in co_owned else (),
+        )
+        for roster in rosters_for(league_id)
+    )
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    data = mock_config_entry.runtime_data.data.leagues[LEAGUE_ID]
+    my_roster = data.my_roster
+    assert (None if my_roster is None else my_roster.roster_id) == expected
+    assert (data.my_matchup is not None) is (expected is not None)
+
+
+def test_roster_co_owners() -> None:
+    """Test the co-owners are read, and their picks count for the team."""
+    roster = SleeperRoster.from_json(
+        {"roster_id": 1, "league_id": "1", "owner_id": "1", "co_owners": ["7"]}
+    )
+    assert roster.co_owners == ("7",)
+    data = _league_data((roster,))
+    pick = replace(_pick(1, None), picked_by="7")
+    assert data.pick_is_mine(pick) is True
+    assert data.pick_is_mine(replace(pick, picked_by="8")) is False
+    assert data.pick_is_mine(replace(pick, picked_by=None)) is False
