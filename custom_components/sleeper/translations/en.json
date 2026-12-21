@@ -29,6 +29,7 @@
           "pre_draft": "Pre-draft",
           "drafting": "Drafting",
           "in_season": "In season",
+          "post_season": "Playoffs",
           "complete": "Complete"
         },
         "state_attributes": {
@@ -145,6 +146,9 @@
       },
       "opponent": {
         "name": "Opponent",
+        "state": {
+          "bye": "Bye"
+        },
         "state_attributes": {
           "opponent_roster_id": {
             "name": "Opponent roster ID"

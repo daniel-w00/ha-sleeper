@@ -15,7 +15,9 @@ Observed behaviour that the documentation does not mention:
   continues in ``previous_league_id``; until the commissioner renews it, the
   league is only in the list of the season before.
 - Team defenses use the team abbreviation (e.g. ``"PIT"``) as player ID.
-- A roster on a bye week has ``matchup_id: null`` in the matchups list.
+- A league's status is ``post_season`` during its fantasy playoffs.
+- A roster on a bye week has ``matchup_id: null`` in the matchups list. So has
+  every roster in a week whose matchups are not set yet.
 - Roster records and season points only update once a week is finalised;
   the live points of the running week are in the matchups.
 - User and league ``avatar`` fields are image IDs on Sleeper's CDN. A team

@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Opponent** is `bye` instead of `unknown` in a week your team sits out.
+
+### Fixed
+
+- During the fantasy playoffs, the matchup entities were `unknown` and the triggers for
+  your matchup did not fire, because the league status `post_season` was not known.
+- **League status** shows the playoffs (`post_season`) instead of failing to update.
+
 ## [0.6.0] - 2026-11-15
 
 ### Added

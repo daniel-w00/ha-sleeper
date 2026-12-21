@@ -25,7 +25,7 @@ from .api import (
     SleeperPlayer,
     SleeperRoster,
 )
-from .const import LEAGUE_STATUSES, UNIT_PICKS, UNIT_POINTS
+from .const import LEAGUE_STATUSES, OPPONENT_BYE, UNIT_PICKS, UNIT_POINTS
 from .coordinator import (
     SleeperConfigEntry,
     SleeperCoordinator,
@@ -395,7 +395,7 @@ LEAGUE_SENSORS: tuple[SleeperLeagueSensorEntityDescription, ...] = (
     SleeperLeagueSensorEntityDescription(
         key="opponent",
         translation_key="opponent",
-        value_fn=lambda data: data.opponent_name,
+        value_fn=lambda data: OPPONENT_BYE if data.on_bye else data.opponent_name,
         entity_picture_fn=_opponent_picture,
         attributes_fn=_opponent_attributes,
     ),

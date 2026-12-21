@@ -58,8 +58,8 @@ from .const import (
     IDLE_OFFSEASON_UPDATE_INTERVAL,
     IDLE_SEASON_UPDATE_INTERVAL,
     KICKOFF_GRACE_PERIOD,
+    LEAGUE_PLAYING_STATUSES,
     LEAGUE_REFRESH_INTERVAL,
-    LEAGUE_STATUS_IN_SEASON,
     LIVE_GRACE_PERIOD,
     LIVE_UPDATE_INTERVAL,
     MATCHUP_MARGIN_STDDEV,
@@ -495,6 +495,22 @@ class SleeperLeagueData:
                 and matchup.matchup_id is not None
             ),
             None,
+        )
+
+    @property
+    def on_bye(self) -> bool:
+        """Return whether the account's team sits out a week others play.
+
+        Before the matchups of a week are set nobody has one; that is no bye.
+        """
+        return (
+            self.my_roster is not None
+            and self.my_matchup is None
+            and any(
+                matchup.roster_id == self.my_roster.roster_id
+                for matchup in self.matchups
+            )
+            and any(matchup.matchup_id is not None for matchup in self.matchups)
         )
 
     @property
@@ -1060,7 +1076,7 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         rosters = await self.client.get_rosters(league.league_id)
         matchups: tuple[SleeperMatchup, ...] = ()
         if (
-            league.status == LEAGUE_STATUS_IN_SEASON
+            league.status in LEAGUE_PLAYING_STATUSES
             and state.season_type in SCORING_SEASON_TYPES
         ):
             matchups = await self.client.get_matchups(league.league_id, state.week)

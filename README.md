@@ -35,13 +35,13 @@ Per league:
 
 | Entity | Description |
 |---|---|
-| League status | `pre_draft`, `drafting`, `in_season` or `complete` |
+| League status | `pre_draft`, `drafting`, `in_season`, `post_season` (playoffs) or `complete` |
 | Team, Record, Rank | Your team, `W-L(-T)` record and standings position |
 | Points for / against | Season totals |
 | Matchup points, Opponent points | Live points this week (week and starters as attributes) |
 | Projected points, Opponent projected points | Live points plus what the starters are still expected to score |
 | Win probability | Your chance to win this week's matchup, in % |
-| Opponent | Your opponent's team name |
+| Opponent | Your opponent's team name, or `bye` in a week without a matchup |
 | Starters out | Starters that won't play (injury, bye, empty slot) |
 | Last big play | Player of the latest big play in your matchup |
 | Waiver position, Waiver budget remaining | Waiver order and FAAB budget (FAAB leagues only) |

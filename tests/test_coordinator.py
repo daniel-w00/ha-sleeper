@@ -268,6 +268,23 @@ def test_bye_week() -> None:
 
     assert data.my_matchup is None
     assert data.opponent_matchup is None
+    assert data.on_bye
+
+
+def test_no_bye() -> None:
+    """Test the cases without a matchup, and with one, that are no bye."""
+    rosters = (_roster(1, "a"), _roster(2, "b"))
+    unset, playing, other = (
+        SleeperMatchup.from_json({"roster_id": roster_id, "matchup_id": matchup_id})
+        for roster_id, matchup_id in ((1, None), (1, 1), (2, 1))
+    )
+    other_unset = replace(other, matchup_id=None)
+
+    assert not _league_data(rosters).on_bye
+    assert not _league_data(rosters, (unset, other_unset)).on_bye
+    assert not _league_data(rosters, (playing, other)).on_bye
+    assert not _league_data(rosters, (other,)).on_bye
+    assert not _league_data(rosters, (unset, other), my_roster_id=None).on_bye
 
 
 def test_opponent_without_owner() -> None:

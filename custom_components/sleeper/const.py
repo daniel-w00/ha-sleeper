@@ -37,10 +37,21 @@ DRAFT_START_GRACE_PERIOD: Final = timedelta(hours=6)
 # Season types in which matchups are played and scored.
 SCORING_SEASON_TYPES: Final = frozenset({"regular", "post"})
 
-LEAGUE_STATUS_IN_SEASON: Final = "in_season"
+# League statuses in which matchups are played: Sleeper moves a league from
+# "in_season" to "post_season" when its playoffs start.
+LEAGUE_PLAYING_STATUSES: Final = frozenset({"in_season", "post_season"})
 
 # Entity option lists; the enum sensors translate these states.
-LEAGUE_STATUSES: Final = ("pre_draft", "drafting", "in_season", "complete")
+LEAGUE_STATUSES: Final = (
+    "pre_draft",
+    "drafting",
+    "in_season",
+    "post_season",
+    "complete",
+)
+
+# State of the opponent sensor in a week the account's team does not play.
+OPPONENT_BYE: Final = "bye"
 
 UNIT_POINTS: Final = "pts"
 

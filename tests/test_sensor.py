@@ -40,6 +40,7 @@ from .conftest import (
     draft_for,
     draft_picks_for,
     drafting_picks,
+    matchups_for,
     matchups_with_points,
     rosters_for,
 )
@@ -522,3 +523,44 @@ def test_player_picture() -> None:
         "https://sleepercdn.com/images/team_logos/nfl/pit.png"
     )
     assert _player_picture(None, "nfl") is None
+
+
+@pytest.mark.parametrize(
+    ("on_bye", "opponent", "points"),
+    [(False, "user_12", "71.66"), (True, "bye", STATE_UNKNOWN)],
+)
+async def test_playoffs(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_leagues: tuple[SleeperLeague, ...],
+    mock_config_entry: MockConfigEntry,
+    on_bye: bool,
+    opponent: str,
+    points: str,
+) -> None:
+    """Test that matchups are still followed in the playoffs, and a bye there."""
+    mock_client.get_user_leagues.return_value = tuple(
+        replace(league, status="post_season")
+        if league.league_id == LEAGUE_ID
+        else league
+        for league in mock_leagues
+    )
+    mock_client.get_matchups.side_effect = None
+    mock_client.get_matchups.return_value = tuple(
+        replace(matchup, matchup_id=None)
+        if on_bye and matchup.roster_id == 1
+        else matchup
+        for matchup in matchups_for(LEAGUE_ID, 1)
+    )
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    for key, expected in (
+        ("league_status", "post_season"),
+        ("opponent", opponent),
+        ("matchup_points", points),
+    ):
+        state = hass.states.get(f"sensor.wombats_league_{key}")
+        assert state is not None, key
+        assert state.state == expected, key
