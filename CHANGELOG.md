@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The starters attribute of **Matchup points** is no longer stored in the history database;
+  it changed with almost every poll during games.
+
+### Fixed
+
+- A points change of exactly 3, such as a field goal, was sometimes not reported.
+- **Matchup finished** waits one more poll (about a minute), so that the final score
+  includes the last plays.
+- When only the projections fail to load, the state of the games is still updated, and the
+  other way round.
+- Traded draft picks of another season are ignored when working out whose pick it is.
+
 ## [0.6.1] - 2026-12-22
 
 ### Changed

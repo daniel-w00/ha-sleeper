@@ -26,14 +26,9 @@ from .api import (
     SleeperRoster,
 )
 from .const import LEAGUE_STATUSES, OPPONENT_BYE, UNIT_PICKS, UNIT_POINTS
-from .coordinator import (
-    SleeperConfigEntry,
-    SleeperCoordinator,
-    SleeperLeagueData,
-    SleeperOutlook,
-    SleeperUpcomingPick,
-)
+from .coordinator import SleeperConfigEntry, SleeperCoordinator
 from .entity import SleeperLeagueEntity
+from .models import SleeperLeagueData, SleeperOutlook, SleeperUpcomingPick
 from .views import player_picture_path
 
 # The coordinator fetches the data; the sensors only read it.
@@ -492,7 +487,11 @@ async def async_setup_entry(
             [sensor for sensor in added if sensor[0] not in leagues]
         )
         new_sensors = [
-            SleeperLeagueSensor(coordinator, description, league_id)
+            (
+                SleeperMatchupPointsSensor
+                if description.key == "matchup_points"
+                else SleeperLeagueSensor
+            )(coordinator, description, league_id)
             for league_id, data in leagues.items()
             for description in LEAGUE_SENSORS
             if (league_id, description.key) not in added and description.exists_fn(data)
@@ -547,3 +546,10 @@ class SleeperLeagueSensor(SleeperLeagueEntity, SensorEntity):
         if self.entity_description.attributes_fn is None:
             return None
         return self.entity_description.attributes_fn(self.league_data)
+
+
+class SleeperMatchupPointsSensor(SleeperLeagueSensor):
+    """The matchup points, with the points of every starter as an attribute."""
+
+    # Changes with almost every poll while games are running.
+    _unrecorded_attributes = frozenset({"starters"})

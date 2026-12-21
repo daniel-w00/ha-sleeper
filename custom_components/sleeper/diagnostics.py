@@ -10,7 +10,8 @@ from homeassistant.components.diagnostics import REDACTED, async_redact_data
 from homeassistant.core import HomeAssistant
 
 from .api import SleeperGame, SleeperMatchup
-from .coordinator import SleeperConfigEntry, SleeperLeagueData
+from .coordinator import SleeperConfigEntry
+from .models import SleeperLeagueData
 
 # Sleeper data is public: an ID or a name is enough to look up the account,
 # its leagues and everyone in them.

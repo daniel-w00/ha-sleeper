@@ -38,8 +38,8 @@ from custom_components.sleeper.const import (
     LIVE_GRACE_PERIOD,
     LIVE_UPDATE_INTERVAL,
 )
-from custom_components.sleeper.coordinator import (
-    SleeperCoordinator,
+from custom_components.sleeper.coordinator import SleeperCoordinator
+from custom_components.sleeper.models import (
     SleeperLeagueData,
     SleeperOutlook,
     SleeperStarter,
@@ -629,6 +629,9 @@ def test_pick_order_with_trades() -> None:
     assert data.my_next_pick.pick_no == 7
     assert data.picks_until_mine == 1
     assert data.pick_owner(10) == 3
+    # A trade of next season's pick does not count in this draft.
+    data = _draft_data(_draft(), traded=(replace(trade, season="2027"),))
+    assert data.pick_owner(10) == 1
 
     # After pick 8 the account has no pick left: its last one was traded.
     data = _draft_data(_draft(), picks_made=8, traded=(trade,))
@@ -1013,6 +1016,34 @@ async def test_projections_failure_and_recovery(
     assert coordinator.data.leagues[LEAGUE_ID].win_probability == 98.7
 
 
+@pytest.mark.usefixtures("no_running_draft")
+async def test_projections_and_games_fail_independently(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test failing projections do not discard the games of the same poll."""
+    coordinator: SleeperCoordinator = init_integration.runtime_data
+    mock_client.get_projections.side_effect = SleeperConnectionError("down")
+    mock_client.get_games.return_value = tuple(
+        replace(game, status="complete") for game in games_fixture()
+    )
+    requests = mock_client.get_games.await_count
+    await async_poll(hass, freezer, GAMES_REFRESH_INTERVAL)
+    wombats = coordinator.data.leagues[LEAGUE_ID]
+    assert wombats.matchup_finished is True
+    # The kept projections are still used.
+    assert wombats.win_probability == 100
+    assert mock_client.get_games.await_count == requests + 1
+
+    # Only the failed request is retried.
+    projections = mock_client.get_projections.await_count
+    await async_poll(hass, freezer, LIVE_UPDATE_INTERVAL)
+    assert mock_client.get_projections.await_count == projections + 1
+    assert mock_client.get_games.await_count == requests + 1
+
+
 async def test_projections_failure_from_the_start(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
@@ -1301,6 +1332,8 @@ async def test_interval_follows_games(
     assert await poll({OPPONENT_GAME: ("in_game", -timedelta(hours=1))}) == (
         LIVE_UPDATE_INTERVAL
     )
+    # The matchup is over: one more live poll for the final points.
+    assert await poll({}) == LIVE_UPDATE_INTERVAL
     # A running game without starters of the matchup does not count.
     assert await poll({OTHER_GAME: ("in_game", -timedelta(hours=1))}) == (
         IDLE_SEASON_UPDATE_INTERVAL

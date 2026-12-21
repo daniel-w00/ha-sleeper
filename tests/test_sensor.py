@@ -564,3 +564,17 @@ async def test_playoffs(
         state = hass.states.get(f"sensor.wombats_league_{key}")
         assert state is not None, key
         assert state.state == expected, key
+
+
+async def test_matchup_starters_are_not_recorded(
+    hass: HomeAssistant, init_integration: MockConfigEntry
+) -> None:
+    """Test only the fast changing starters attribute stays out of the recorder."""
+    matchup = hass.states.get("sensor.wombats_league_matchup_points")
+    starters_out = hass.states.get("sensor.wombats_league_starters_out")
+    assert matchup is not None
+    assert matchup.state_info is not None
+    assert starters_out is not None
+    assert starters_out.state_info is not None
+    assert "starters" in matchup.state_info["unrecorded_attributes"]
+    assert "starters" not in starters_out.state_info["unrecorded_attributes"]

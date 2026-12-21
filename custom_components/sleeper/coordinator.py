@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, replace
+from collections.abc import Awaitable
+from dataclasses import replace
 from datetime import datetime, timedelta
 import logging
-import math
 from types import MappingProxyType
 from typing import TYPE_CHECKING, override
 
@@ -21,11 +20,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import (
     DRAFT_STATUS_COMPLETE,
-    DRAFT_STATUS_DRAFTING,
-    DRAFT_STATUS_PAUSED,
     DRAFT_STATUS_PRE_DRAFT,
-    DRAFT_TYPE_AUCTION,
-    GAME_STATUS_COMPLETE,
     GAME_STATUS_IN_GAME,
     GAME_STATUS_PRE_GAME,
     SleeperClient,
@@ -37,9 +32,7 @@ from .api import (
     SleeperLeagueUser,
     SleeperMatchup,
     SleeperNotFoundError,
-    SleeperPlayer,
     SleeperProjection,
-    SleeperRoster,
     SleeperSportState,
     SleeperTradedPick,
     SleeperUser,
@@ -62,14 +55,11 @@ from .const import (
     LEAGUE_REFRESH_INTERVAL,
     LIVE_GRACE_PERIOD,
     LIVE_UPDATE_INTERVAL,
-    MATCHUP_MARGIN_STDDEV,
     NOTABLE_POINTS_DELTA,
-    PLAYER_STATUS_INACTIVE,
     PROJECTIONS_REFRESH_INTERVAL,
     SCORING_SEASON_TYPES,
-    STARTER_OUT_INJURY_STATUSES,
-    STARTER_STATUS_BYE,
 )
+from .models import SleeperData, SleeperLeagueData, SleeperPointsChange
 from .players import SleeperPlayers
 
 
@@ -84,624 +74,15 @@ def league_device_identifier(user_id: str, league_id: str) -> tuple[str, str]:
 
 _LOGGER = logging.getLogger(__name__)
 
-# Draft statuses in which picks are being made (or waiting to be made).
-DRAFT_ACTIVE_STATUSES = frozenset({DRAFT_STATUS_DRAFTING, DRAFT_STATUS_PAUSED})
-
 type SleeperConfigEntry = ConfigEntry[SleeperCoordinator]
 
-type PlayerLookup = Callable[[str], SleeperPlayer | None]
 
-
-def _no_player(player_id: str) -> SleeperPlayer | None:
-    """Player lookup used when no player list is available."""
-    return None
-
-
-@dataclass(frozen=True, slots=True)
-class SleeperPointsChange:
-    """A starter's fantasy points changed notably between two polls."""
-
-    roster_id: int
-    player_id: str
-    player: SleeperPlayer | None
-    picture: str | None
-    previous: float
-    points: float
-    is_mine: bool
-    week: int
-
-    @property
-    def delta(self) -> float:
-        """Return the change in points."""
-        return round(self.points - self.previous, 2)
-
-    @property
-    def player_name(self) -> str:
-        """Return the player's name, or the ID if the player is unknown."""
-        return self.player.name if self.player is not None else self.player_id
-
-
-@dataclass(frozen=True, slots=True)
-class SleeperStarter:
-    """A starting slot of the account's roster.
-
-    ``on_bye`` tells that the player's team has no game in a week that still
-    has games to play.
-    """
-
-    slot: str
-    player_id: str
-    player: SleeperPlayer | None
-    on_bye: bool = False
-
-    @property
-    def name(self) -> str | None:
-        """Return the player's name, the ID if unknown, or ``None`` when empty."""
-        if self.is_empty:
-            return None
-        if self.player is not None:
-            return self.player.name
-        return self.player_id
-
-    @property
-    def is_empty(self) -> bool:
-        """Return whether the slot has no player."""
-        return self.player_id == EMPTY_SLOT_PLAYER_ID
-
-    @property
-    def status(self) -> str | None:
-        """Return the reason the starter is not expected to play, if any."""
-        if self.is_empty:
-            return "Empty"
-        if self.player is None:
-            return None
-        if self.player.injury_status in STARTER_OUT_INJURY_STATUSES:
-            return self.player.injury_status
-        if self.player.status == PLAYER_STATUS_INACTIVE:
-            return self.player.status
-        if self.on_bye:
-            return STARTER_STATUS_BYE
-        return None
-
-
-@dataclass(frozen=True, slots=True)
-class SleeperOutlook:
-    """Where one side of a matchup is heading, from its starters' projections.
-
-    ``remaining`` is the projected points still to come: each starter's
-    projection times the share of their game that is left. ``projection``
-    is the line-up's pre-game projection, all games included.
-    """
-
-    points: float
-    remaining: float
-    projection: float
-    yet_to_play: int
-    playing: int
-
-    @property
-    def projected(self) -> float:
-        """Return the points the side is projected to end the week with."""
-        return round(self.points + self.remaining, 2)
-
-
-@dataclass(frozen=True, slots=True)
-class SleeperUpcomingPick:
-    """A draft pick that has not been made yet, and the team that owns it."""
-
-    pick_no: int
-    round: int
-    pick_in_round: int
-    roster_id: int | None
-    user: SleeperLeagueUser | None
-    is_mine: bool
-
-    @property
-    def label(self) -> str:
-        """Return the pick in Sleeper's ``round.pick`` notation, e.g. ``2.06``."""
-        return f"{self.round}.{self.pick_in_round:02d}"
-
-    @property
-    def team_name(self) -> str | None:
-        """Return the name of the team that owns the pick, if known."""
-        return None if self.user is None else self.user.name
-
-
-@dataclass(frozen=True, slots=True)
-class SleeperLeagueData:
-    """Everything the entities of one league consume.
-
-    All derived values are computed from the API models here so the entities
-    stay trivial. ``my_roster`` is ``None`` if the account owns no roster in
-    the league (it left, or is a commissioner without a team).
-    """
-
-    league: SleeperLeague
-    rosters: tuple[SleeperRoster, ...]
-    users: tuple[SleeperLeagueUser, ...]
-    matchups: tuple[SleeperMatchup, ...]
-    week: int
-    my_roster: SleeperRoster | None
-    player_lookup: PlayerLookup = _no_player
-    # Notable changes since the last poll, and the biggest one seen so far.
-    points_changes: tuple[SleeperPointsChange, ...] = ()
-    last_big_play: SleeperPointsChange | None = None
-    # The league's draft; ``None`` if the league has none. Picks are only
-    # loaded once the draft has started, and the new ones since the last
-    # poll are singled out for the events.
-    draft: SleeperDraft | None = None
-    draft_picks: tuple[SleeperDraftPick, ...] = ()
-    traded_picks: tuple[SleeperTradedPick, ...] = ()
-    new_draft_picks: tuple[SleeperDraftPick, ...] = ()
-    # Projections of the starters in the account's matchup and the week's
-    # games by team; ``None`` when they could not be loaded.
-    projections: Mapping[str, SleeperProjection] | None = None
-    games: Mapping[str, SleeperGame] | None = None
-
-    def _starters(self, player_ids: tuple[str, ...]) -> tuple[SleeperStarter, ...]:
-        """Resolve a list of starter IDs to slots and players."""
-        slots = self.league.roster_positions
-        players = [self.player_lookup(player_id) for player_id in player_ids]
-        return tuple(
-            SleeperStarter(
-                slot=slots[index] if index < len(slots) else "?",
-                player_id=player_id,
-                player=player,
-                on_bye=self._on_bye(player),
-            )
-            for index, (player_id, player) in enumerate(
-                zip(player_ids, players, strict=True)
-            )
-        )
-
-    def _on_bye(self, player: SleeperPlayer | None) -> bool:
-        """Return whether a player's team has no game this week.
-
-        Unknown, and so ``False``, without the week's games or the player's
-        team. Once every game of the week is over, the line-up on the roster
-        is next week's, whose games are not loaded yet; nobody counts as on
-        a bye then.
-        """
-        if self.games is None or player is None or player.team is None:
-            return False
-        if all(game.status == GAME_STATUS_COMPLETE for game in self.games.values()):
-            return False
-        return player.team not in self.games
-
-    @property
-    def my_starters(self) -> tuple[SleeperStarter, ...]:
-        """Return the account's current line-up as set on the roster.
-
-        Sleeper lets you edit the line-up for the next week while the current
-        week is still being played, so this can differ from
-        ``matchup_starters``.
-        """
-        if self.my_roster is None:
-            return ()
-        return self._starters(self.my_roster.starters)
-
-    @property
-    def matchup_starters(self) -> tuple[SleeperStarter, ...]:
-        """Return the line-up locked in for the current week's matchup."""
-        if self.my_matchup is None:
-            return ()
-        return self._starters(self.my_matchup.starters)
-
-    @property
-    def starters_out(self) -> tuple[SleeperStarter, ...]:
-        """Return starters not expected to play: out, on a bye, or missing."""
-        return tuple(
-            starter for starter in self.my_starters if starter.status is not None
-        )
-
-    def user_for_roster(self, roster: SleeperRoster) -> SleeperLeagueUser | None:
-        """Return the league member owning a roster, if any."""
-        if roster.owner_id is None:
-            return None
-        return next(
-            (user for user in self.users if user.user_id == roster.owner_id), None
-        )
-
-    def user_for_roster_id(self, roster_id: int | None) -> SleeperLeagueUser | None:
-        """Return the league member owning the roster with an ID, if any."""
-        roster = next(
-            (roster for roster in self.rosters if roster.roster_id == roster_id), None
-        )
-        return None if roster is None else self.user_for_roster(roster)
-
-    # Draft
-
-    @property
-    def draft_in_progress(self) -> bool:
-        """Return whether the draft has started and is not finished."""
-        return self.draft is not None and self.draft.status in DRAFT_ACTIVE_STATUSES
-
-    @property
-    def last_draft_pick(self) -> SleeperDraftPick | None:
-        """Return the most recent pick of the draft, if any was made."""
-        return max(self.draft_picks, key=lambda pick: pick.pick_no, default=None)
-
-    @property
-    def pictured_players(self) -> frozenset[str]:
-        """Return the players whose pictures the league's entities show."""
-        change, pick = self.last_big_play, self.last_draft_pick
-        return frozenset(
-            player_id
-            for player_id in (
-                None if change is None else change.player_id,
-                None if pick is None else pick.player_id,
-            )
-            if player_id is not None
-        )
-
-    @property
-    def next_pick_no(self) -> int | None:
-        """Return the number of the pick that is up now.
-
-        ``None`` before the draft, once it is finished, and in auction drafts,
-        which have no pick order.
-        """
-        if (draft := self.draft) is None or not self.draft_in_progress:
-            return None
-        if draft.type == DRAFT_TYPE_AUCTION:
-            return None
-        last = self.last_draft_pick
-        pick_no = 1 if last is None else last.pick_no + 1
-        return pick_no if pick_no <= draft.total_picks else None
-
-    def pick_owner(self, pick_no: int) -> int | None:
-        """Return the roster that owns a pick, taking trades into account.
-
-        The slot's roster comes from the draft's slot map, or from the draft
-        order and the rosters' owners when Sleeper omits the map.
-        """
-        if (draft := self.draft) is None or (slot := draft.slot_of(pick_no)) is None:
-            return None
-        roster_id = draft.slot_to_roster_id.get(slot)
-        if roster_id is None:
-            user_id = next(
-                (
-                    user
-                    for user, user_slot in draft.draft_order.items()
-                    if user_slot == slot
-                ),
-                None,
-            )
-            roster_id = next(
-                (
-                    roster.roster_id
-                    for roster in self.rosters
-                    if user_id is not None and roster.owner_id == user_id
-                ),
-                None,
-            )
-        if roster_id is None:
-            return None
-        round_no = draft.round_of(pick_no)
-        return next(
-            (
-                trade.owner_id
-                for trade in self.traded_picks
-                if trade.round == round_no and trade.roster_id == roster_id
-            ),
-            roster_id,
-        )
-
-    def _upcoming_pick(self, pick_no: int) -> SleeperUpcomingPick:
-        """Describe a pick that is still to be made."""
-        if TYPE_CHECKING:
-            assert self.draft is not None
-        roster_id = self.pick_owner(pick_no)
-        return SleeperUpcomingPick(
-            pick_no=pick_no,
-            round=self.draft.round_of(pick_no),
-            pick_in_round=self.draft.pick_in_round(pick_no),
-            roster_id=roster_id,
-            user=self.user_for_roster_id(roster_id),
-            is_mine=self.my_roster is not None
-            and roster_id == self.my_roster.roster_id,
-        )
-
-    @property
-    def on_the_clock(self) -> SleeperUpcomingPick | None:
-        """Return the pick that is up now and the team that has to make it."""
-        if (pick_no := self.next_pick_no) is None:
-            return None
-        return self._upcoming_pick(pick_no)
-
-    @property
-    def my_next_pick(self) -> SleeperUpcomingPick | None:
-        """Return the account's next pick, ``None`` if it has none left."""
-        if (pick_no := self.next_pick_no) is None or self.my_roster is None:
-            return None
-        if TYPE_CHECKING:
-            assert self.draft is not None
-        return next(
-            (
-                self._upcoming_pick(candidate)
-                for candidate in range(pick_no, self.draft.total_picks + 1)
-                if self.pick_owner(candidate) == self.my_roster.roster_id
-            ),
-            None,
-        )
-
-    @property
-    def picks_until_mine(self) -> int | None:
-        """Return how many picks are made before the account's next one."""
-        if (mine := self.my_next_pick) is None or (
-            pick_no := self.next_pick_no
-        ) is None:
-            return None
-        return mine.pick_no - pick_no
-
-    @property
-    def pick_deadline(self) -> datetime | None:
-        """Return when the current pick's timer runs out.
-
-        Unknown while the draft is paused (by the commissioner or the
-        overnight autopause), without a pick timer, and before the first
-        pick of a draft without a start time.
-        """
-        if (draft := self.draft) is None or self.next_pick_no is None:
-            return None
-        if draft.status != DRAFT_STATUS_DRAFTING or draft.is_autopaused:
-            return None
-        if not draft.pick_timer:
-            return None
-        since = draft.last_picked or draft.start_time
-        return None if since is None else since + draft.pick_timer
-
-    def pick_is_mine(self, pick: SleeperDraftPick) -> bool:
-        """Return whether the account made a pick."""
-        if self.my_roster is None:
-            return False
-        if pick.roster_id is not None:
-            return pick.roster_id == self.my_roster.roster_id
-        return pick.picked_by == self.my_roster.owner_id
-
-    @property
-    def standings(self) -> tuple[SleeperRoster, ...]:
-        """Return the rosters ordered by Sleeper's standings tiebreak.
-
-        Win percentage (a tie counts half a win) first, then points for.
-        """
-        return tuple(
-            sorted(
-                self.rosters,
-                key=lambda roster: (
-                    -(roster.wins + roster.ties / 2),
-                    -roster.points_for,
-                ),
-            )
-        )
-
-    @property
-    def rank(self) -> int | None:
-        """Return the account's position in the standings, starting at 1."""
-        if self.my_roster is None:
-            return None
-        return self.standings.index(self.my_roster) + 1
-
-    @property
-    def my_matchup(self) -> SleeperMatchup | None:
-        """Return the account's matchup of the week, ``None`` on a bye."""
-        if self.my_roster is None:
-            return None
-        return next(
-            (
-                matchup
-                for matchup in self.matchups
-                if matchup.roster_id == self.my_roster.roster_id
-                and matchup.matchup_id is not None
-            ),
-            None,
-        )
-
-    @property
-    def on_bye(self) -> bool:
-        """Return whether the account's team sits out a week others play.
-
-        Before the matchups of a week are set nobody has one; that is no bye.
-        """
-        return (
-            self.my_roster is not None
-            and self.my_matchup is None
-            and any(
-                matchup.roster_id == self.my_roster.roster_id
-                for matchup in self.matchups
-            )
-            and any(matchup.matchup_id is not None for matchup in self.matchups)
-        )
-
-    @property
-    def opponent_matchup(self) -> SleeperMatchup | None:
-        """Return the other side of the account's matchup."""
-        if (mine := self.my_matchup) is None:
-            return None
-        return next(
-            (
-                matchup
-                for matchup in self.matchups
-                if matchup.matchup_id == mine.matchup_id
-                and matchup.roster_id != mine.roster_id
-            ),
-            None,
-        )
-
-    def starter_game(self, player_id: str) -> SleeperGame | None:
-        """Return the game a starter plays in this week, if any.
-
-        The team comes from the projection, or from the player list for
-        players without one; a team without a game this week is on a bye.
-        """
-        if self.games is None:
-            return None
-        projection = (
-            None if self.projections is None else self.projections.get(player_id)
-        )
-        player = self.player_lookup(player_id)
-        team = projection.team if projection else player.team if player else None
-        return self.games.get(team) if team else None
-
-    @property
-    def matchup_games(self) -> tuple[SleeperGame, ...]:
-        """Return the games that starters on either side of the matchup play in."""
-        games = {
-            game.game_id: game
-            for matchup in (self.my_matchup, self.opponent_matchup)
-            if matchup is not None
-            for player_id in matchup.starters
-            if player_id != EMPTY_SLOT_PLAYER_ID
-            and (game := self.starter_game(player_id)) is not None
-        }
-        return tuple(games[game_id] for game_id in sorted(games))
-
-    @property
-    def matchup_finished(self) -> bool | None:
-        """Return whether every game of the account's matchup is over.
-
-        Unknown without a matchup, without the week's games, and when no
-        starter of either side has a game this week.
-        """
-        if self.my_matchup is None or self.games is None:
-            return None
-        if not (games := self.matchup_games):
-            return None
-        return all(game.status == GAME_STATUS_COMPLETE for game in games)
-
-    @property
-    def matchup_result(self) -> str | None:
-        """Return "win", "loss" or "tie" by the current score of the matchup."""
-        if (mine := self.my_matchup) is None or (
-            theirs := self.opponent_matchup
-        ) is None:
-            return None
-        if mine.score == theirs.score:
-            return "tie"
-        return "win" if mine.score > theirs.score else "loss"
-
-    def _outlook(self, matchup: SleeperMatchup | None) -> SleeperOutlook | None:
-        """Project where one side of the account's matchup ends the week.
-
-        A projected player whose game is missing from the schedule counts as
-        not started.
-        """
-        if matchup is None or self.projections is None or self.games is None:
-            return None
-        remaining = projection_total = 0.0
-        yet_to_play = playing = 0
-        for player_id in matchup.starters:
-            if player_id == EMPTY_SLOT_PLAYER_ID:
-                continue
-            projection = self.projections.get(player_id)
-            game = self.starter_game(player_id)
-            if game is None and projection is None:
-                continue
-            share = 1.0 if game is None else game.remaining
-            if game is not None and game.status == GAME_STATUS_IN_GAME:
-                playing += 1
-            elif share == 1.0:
-                yet_to_play += 1
-            if projection is not None:
-                points = self.league.fantasy_points(projection.stats)
-                projection_total += points
-                remaining += points * share
-        return SleeperOutlook(
-            points=matchup.score,
-            remaining=round(remaining, 2),
-            projection=round(projection_total, 2),
-            yet_to_play=yet_to_play,
-            playing=playing,
-        )
-
-    @property
-    def my_outlook(self) -> SleeperOutlook | None:
-        """Return the projection of the account's side of the matchup."""
-        return self._outlook(self.my_matchup)
-
-    @property
-    def opponent_outlook(self) -> SleeperOutlook | None:
-        """Return the projection of the opponent's side of the matchup."""
-        return self._outlook(self.opponent_matchup)
-
-    @property
-    def win_probability(self) -> float | None:
-        """Return the account's chance to win its matchup, in percent.
-
-        The final margin is taken as normally distributed around the
-        projected margin. Its spread shrinks with the square root of the
-        share of both line-ups' projected points still to come, so the
-        chance settles at 0 or 100 % (50 % for a tie) once all games are
-        over.
-        """
-        if (mine := self.my_outlook) is None or (
-            theirs := self.opponent_outlook
-        ) is None:
-            return None
-        margin = mine.projected - theirs.projected
-        projection = mine.projection + theirs.projection
-        # Starters projected below zero (a defense, say) can make this
-        # negative when nobody else is left to play.
-        to_come = max(mine.remaining + theirs.remaining, 0.0)
-        spread = (
-            MATCHUP_MARGIN_STDDEV * math.sqrt(to_come / projection)
-            if projection > 0
-            else 0.0
-        )
-        if spread == 0:
-            return 50.0 if margin == 0 else 100.0 if margin > 0 else 0.0
-        return round(50 * (1 + math.erf(margin / (spread * math.sqrt(2)))), 1)
-
-    @property
-    def opponent_roster(self) -> SleeperRoster | None:
-        """Return the roster the account plays against this week."""
-        if (opponent := self.opponent_matchup) is None:
-            return None
-        return next(
-            (
-                roster
-                for roster in self.rosters
-                if roster.roster_id == opponent.roster_id
-            ),
-            None,
-        )
-
-    @property
-    def my_user(self) -> SleeperLeagueUser | None:
-        """Return the league member entry of the account's roster."""
-        if self.my_roster is None:
-            return None
-        return self.user_for_roster(self.my_roster)
-
-    @property
-    def my_team_name(self) -> str | None:
-        """Return the account's team name, ``None`` without a roster."""
-        if (user := self.my_user) is None:
-            return None
-        return user.name
-
-    @property
-    def opponent_user(self) -> SleeperLeagueUser | None:
-        """Return the league member the account plays against this week."""
-        if (roster := self.opponent_roster) is None:
-            return None
-        return self.user_for_roster(roster)
-
-    @property
-    def opponent_name(self) -> str | None:
-        """Return the opponent's team name, ``None`` for an unowned roster."""
-        if (user := self.opponent_user) is None:
-            return None
-        return user.name
-
-
-@dataclass(frozen=True, slots=True)
-class SleeperData:
-    """All data the entities of one config entry consume."""
-
-    user: SleeperUser
-    state: SleeperSportState
-    leagues: dict[str, SleeperLeagueData] = field(default_factory=dict)
+async def _or_error[T](request: Awaitable[T]) -> T | SleeperError:
+    """Return the answer of a request, or its error instead of raising it."""
+    try:
+        return await request
+    except SleeperError as err:
+        return err
 
 
 class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
@@ -766,6 +147,9 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         # league_id -> week and whether the account's matchup was over, as of
         # the last poll that knew its games
         self._matchup_finished: dict[str, tuple[int, bool]] = {}
+        # league_id -> week of a matchup that was over for the first time at the
+        # last poll; its event waits for the final points of the next one
+        self._matchup_finishing: dict[str, int] = {}
         # The running background download of the player list, if any.
         self._players_refresh: asyncio.Task[None] | None = None
         # Whether the last attempt to load projections and games failed.
@@ -804,13 +188,15 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
 
         if TYPE_CHECKING:
             assert self._user is not None
+        finished = self._detect_finished_matchups(leagues)
         self._update_interval_for(now, state, leagues)
         leagues = self._detect_points_changes(leagues)
         leagues = self._detect_new_picks(leagues)
         for data in leagues.values():
             self._async_fire_scoring_events(data)
             self._async_fire_draft_events(data)
-            self._async_fire_matchup_finished(data)
+            if data.league.league_id in finished:
+                self._async_fire_matchup_finished(data)
         return SleeperData(user=self._user, state=state, leagues=leagues)
 
     def _leagues_need_refresh(self, now: datetime, state: SleeperSportState) -> bool:
@@ -1110,8 +496,8 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         changed; see ``_games_due`` and ``_projections_due``. One request
         covers the starters of both sides of the account's matchups in all
         leagues. When a request fails, the poll goes on with what is kept
-        (nothing, if the week's games were never loaded) and the request is
-        retried on the next one; the rest of the data is good.
+        (nothing, if the week's games were never loaded) and that request is
+        retried on the next one; the other one's answer is used.
         """
         starters = {
             player_id
@@ -1135,17 +521,20 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         cached = self._with_projections(leagues)
         refresh, full_refresh = self._projections_due(now, starters, cached)
         games_due = self._games_due(now, cached)
-        try:
-            projections, games = await asyncio.gather(
-                self._async_fetch_projections(state, refresh),
-                self._async_fetch_games(state, due=games_due),
-            )
-        except SleeperError as err:
+        projections, games = await asyncio.gather(
+            _or_error(self._async_fetch_projections(state, refresh)),
+            _or_error(self._async_fetch_games(state, due=games_due)),
+        )
+        error: SleeperError | None = None
+        if isinstance(projections, SleeperError):
+            error, projections = projections, None
+        if isinstance(games, SleeperError):
+            error, games = games, None
+        if error is not None:
             if not self._projections_failed:
-                _LOGGER.warning("Could not load the Sleeper projections: %s", err)
+                _LOGGER.warning("Could not load the Sleeper projections: %s", error)
                 self._projections_failed = True
-            return cached
-        if self._projections_failed:
+        elif self._projections_failed:
             _LOGGER.info("Sleeper projections are available again")
             self._projections_failed = False
         if games is not None:
@@ -1283,9 +672,10 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
                     key = (league_id, data.week, matchup.roster_id, player_id)
                     current[key] = points
                     previous = self._last_player_points.get(key)
+                    # Rounded, or float noise drops some changes of exactly 3.
                     if (
                         previous is None
-                        or abs(points - previous) < NOTABLE_POINTS_DELTA
+                        or abs(round(points - previous, 2)) < NOTABLE_POINTS_DELTA
                     ):
                         continue
                     player = self.players.get(player_id)
@@ -1355,26 +745,46 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
                 },
             )
 
+    def _detect_finished_matchups(
+        self, leagues: dict[str, SleeperLeagueData]
+    ) -> set[str]:
+        """Return the leagues whose matchup is over and has its final points.
+
+        A league is returned once per week, and not for a matchup that was
+        over already at the first poll that saw it, so a restart does not
+        repeat the event. While the games are unknown, nothing changes: the
+        event comes late rather than never.
+
+        The matchup points come from a CDN that caches them for 60 seconds,
+        the state of the games does not. The points of the poll that first
+        sees the last game over can miss its last plays, so the matchup only
+        counts as finished at the poll after that.
+        """
+        confirmed: set[str] = set()
+        for league_id, data in leagues.items():
+            finished, week = data.matchup_finished, data.week
+            if finished is None or data.opponent_matchup is None:
+                continue
+            seen = self._matchup_finished.get(league_id)
+            if seen == (week, True):
+                continue
+            if finished and seen == (week, False):
+                if self._matchup_finishing.get(league_id) != week:
+                    self._matchup_finishing[league_id] = week
+                    continue
+                confirmed.add(league_id)
+            self._matchup_finishing.pop(league_id, None)
+            self._matchup_finished[league_id] = (week, finished)
+        return confirmed
+
     @callback
     def _async_fire_matchup_finished(self, data: SleeperLeagueData) -> None:
-        """Fire an event when the last game of the account's matchup is over.
-
-        It fires once per week, and not for a matchup that was over already
-        at the first poll that saw it, so a restart does not repeat it.
-        While the games are unknown, nothing changes: the event comes late
-        rather than never.
-        """
-        finished = data.matchup_finished
+        """Fire the event for the end of the account's matchup."""
         mine, theirs = data.my_matchup, data.opponent_matchup
-        if finished is None or mine is None or theirs is None:
-            return
-        league_id, week = data.league.league_id, data.week
-        seen = self._matchup_finished.get(league_id)
-        if seen == (week, True):
-            return
-        self._matchup_finished[league_id] = (week, finished)
-        if seen != (week, False) or not finished:
-            return
+        if TYPE_CHECKING:
+            assert mine is not None
+            assert theirs is not None
+        league_id = data.league.league_id
         device = dr.async_get(self.hass).async_get_device_by_identifier(
             league_device_identifier(self.user_id, league_id),
             config_entry_id=self.config_entry.entry_id,
@@ -1386,7 +796,7 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
                 "user_id": self.user_id,
                 "league_id": league_id,
                 "league": data.league.name,
-                "week": week,
+                "week": data.week,
                 "matchup_id": mine.matchup_id,
                 "result": data.matchup_result,
                 "team": data.my_team_name,
@@ -1564,6 +974,12 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
                 interval = min(interval, DRAFT_UPDATE_INTERVAL)
 
         interval = self._interval_for_games(now, leagues, interval)
+        if any(
+            self._matchup_finishing.get(league_id) == data.week
+            for league_id, data in leagues.items()
+        ):
+            # One more poll for the final points.
+            interval = LIVE_UPDATE_INTERVAL
 
         if interval != self.update_interval:
             _LOGGER.debug("Switching update interval to %s", interval)

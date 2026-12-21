@@ -9,11 +9,8 @@ from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import (
-    SleeperCoordinator,
-    SleeperLeagueData,
-    league_device_identifier,
-)
+from .coordinator import SleeperCoordinator, league_device_identifier
+from .models import SleeperLeagueData
 
 
 class SleeperEntity(CoordinatorEntity[SleeperCoordinator]):

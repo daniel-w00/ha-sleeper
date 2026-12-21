@@ -10,7 +10,8 @@ core integration.
   - `api.py` — async Sleeper client. **No HA imports allowed here**; it will be extracted
     to a PyPI package (`aiosleeper`) later. All Sleeper-specific JSON handling lives here
     and is turned into frozen dataclasses. Everything else consumes those models only.
-  - `coordinator.py` — `DataUpdateCoordinator`, `SleeperData`, `SleeperConfigEntry`.
+  - `coordinator.py` — `DataUpdateCoordinator`, `SleeperConfigEntry`, bus events.
+  - `models.py` — `SleeperData`, `SleeperLeagueData` and what is derived from them. No I/O.
   - `config_flow.py`, `entity.py`, `sensor.py`, `const.py` — standard core layout.
   - `trigger.py` + `triggers.yaml` — integration-defined triggers (`Trigger` subclasses,
     HA 2025.10+ style); `logbook.py` describes the bus events they are built on.
@@ -54,7 +55,7 @@ core integration.
   `hass.states`, client behaviour via `aioclient_mock`. Run `scripts/lint` and
   `scripts/test` before considering work done.
 - Sleeper API etiquette: no auth, stay far below 1000 requests/min, the `/players/nfl`
-  endpoint is ~5 MB and may be fetched at most once per day.
+  endpoint is >10 MB and may be fetched at most once per day.
 - Version: bump `version` in `manifest.json` in the same commit as the release tag
   (`vX.Y.Z`); the release workflow checks they match.
 - Do not touch the production HA instance from this repo. Prod testing happens only via a
@@ -71,6 +72,12 @@ core integration.
   on 2026-09-15 (sport-wide, duplicated per account, available as attributes); `__init__.py`
   deletes their registry entries on setup. Sport-wide data, if phase 2 adds any (trending
   players etc.), belongs in a per-sport config entry, not on the account device.
+
+- Unconfirmed, do not fix before checking against the real API: if Sleeper lists keepers in
+  `draft/{id}/picks` before their turn, `next_pick_no` (highest pick + 1) and
+  `_detect_new_picks` (picks above the last highest) go wrong until the draft has passed the
+  last keeper. To check: look at the picks of a keeper league's running draft. The fix would
+  be the first free pick number and a set of the pick numbers seen.
 
 ## Quality scale (Bronze) — where each rule is satisfied
 

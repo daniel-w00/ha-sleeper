@@ -47,14 +47,16 @@ rules:
     status: done
     comment: Coordinator raises UpdateFailed on API errors; league entities are unavailable once the league is gone.
   integration-owner: done
-  log-when-unavailable: todo
+  log-when-unavailable:
+    status: done
+    comment: The coordinator logs once when Sleeper fails and once when it recovers.
   parallel-updates:
     status: done
     comment: Read-only sensors fed by the coordinator, PARALLEL_UPDATES = 0.
   reauthentication-flow:
     status: exempt
     comment: The Sleeper API needs no authentication.
-  test-coverage: todo
+  test-coverage: done
 
   # Gold
   devices: done

@@ -142,6 +142,22 @@ async def test_new_week_starts_fresh(
     assert not events
 
 
+async def test_change_of_exactly_three_points(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test float noise does not hide a change of exactly 3 points."""
+    events = async_capture_events(hass, EVENT_PLAYER_SCORED)
+    for points in (1.02, 4.02):  # 4.02 - 1.02 < 3 in floating point
+        mock_client.get_matchups.side_effect = lambda league_id, week, points=points: (
+            matchups_with_points({(1, "11560"): points})
+        )
+        await async_poll(hass, freezer, LIVE_UPDATE_INTERVAL)
+    assert events[-1].data["delta"] == 3.0
+
+
 async def test_unknown_player_and_missing_device(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
@@ -468,6 +484,14 @@ async def test_matchup_finished_event(
         replace(game, status="complete") for game in games_fixture()
     )
     await async_poll(hass, freezer, IDLE_SEASON_UPDATE_INTERVAL)
+    # The points may be up to a minute old; the next poll has the final ones.
+    assert not events
+    assert init_integration.runtime_data.update_interval == LIVE_UPDATE_INTERVAL
+    mock_client.get_matchups.side_effect = lambda league_id, week: tuple(
+        replace(matchup, points=77.66) if matchup.roster_id == 1 else matchup
+        for matchup in matchups_for(league_id, week)
+    )
+    await async_poll(hass, freezer, LIVE_UPDATE_INTERVAL)
     assert len(events) == 1
     assert events[0].data == {
         "device_id": device.id,
@@ -478,7 +502,7 @@ async def test_matchup_finished_event(
         "matchup_id": 6,
         "result": "win",
         "team": "Test Team",
-        "points": 71.66,
+        "points": 77.66,
         "opponent": "user_12",
         "opponent_points": 35.9,
     }
