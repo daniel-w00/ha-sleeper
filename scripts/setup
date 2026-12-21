@@ -10,7 +10,9 @@ if ! command -v uv >/dev/null 2>&1; then
     exit 1
 fi
 
-uv venv --python 3.14 .venv
+# A Python managed by uv, not the system one: a distribution upgrade that drops
+# Python 3.14 would break the venv.
+uv venv --managed-python --python 3.14 .venv
 scripts/check-build-tools
 uv pip install -r requirements-dev.txt
 
