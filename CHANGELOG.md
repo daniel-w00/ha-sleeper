@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
 ### Added
 
 - Teams you co-own are recognised as yours. Before, all team entities were `unknown` for
@@ -162,7 +164,8 @@ All notable changes to this project are documented here. The format follows
 - Development environment (uv venv pinned to Home Assistant 2026.9.2), tests, and CI with
   hassfest and HACS validation.
 
-[Unreleased]: https://github.com/daniel-w00/ha-sleeper/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/daniel-w00/ha-sleeper/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/daniel-w00/ha-sleeper/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/daniel-w00/ha-sleeper/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/daniel-w00/ha-sleeper/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/daniel-w00/ha-sleeper/compare/v0.4.0...v0.5.0
