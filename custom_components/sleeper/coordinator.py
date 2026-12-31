@@ -30,6 +30,7 @@ from .api import (
     SleeperGame,
     SleeperLeague,
     SleeperLeagueUser,
+    SleeperMalformedAnswerError,
     SleeperMatchup,
     SleeperNotFoundError,
     SleeperProjection,
@@ -133,6 +134,8 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         self._traded_picks: dict[str, tuple[SleeperTradedPick, ...]] = {}
         # Drafts the league refresh of the running poll has loaded already.
         self._refreshed_drafts: set[str] = set()
+        # Drafts whose last answer could not be read.
+        self._malformed_drafts: set[str] = set()
         # draft_id -> time of the last pick, highest pick number and pick on
         # the clock as of the last poll
         self._last_picked: dict[str, datetime | None] = {}
@@ -386,37 +389,62 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
                 device_registry.async_remove_device(device.id)
 
     async def _async_refresh_draft(self, league: SleeperLeague) -> None:
-        """Load the draft of a league, its trades and, once complete, its picks.
+        """Load the draft of a league with its picks and trades.
 
         A finished draft never changes, so once it is loaded it is kept and
-        not requested again; the picks of a finished draft are fetched once.
-        That holds when the draft finished since the last poll, too: the
-        picks loaded while it was running lack the last ones.
+        not requested again.
         """
         cached = self._drafts.pop(league.league_id, None)
         if league.draft_id is None:
             return
-        if (
-            cached is not None
-            and cached.draft_id == league.draft_id
-            and cached.status == DRAFT_STATUS_COMPLETE
-        ):
+        if cached is not None and cached.draft_id == league.draft_id:
+            # Also what is left should the new answer be malformed.
             self._drafts[league.league_id] = cached
-            return
+            if cached.status == DRAFT_STATUS_COMPLETE:
+                return
         try:
-            draft = await self.client.get_draft(league.draft_id)
+            await self._async_load_draft(league, league.draft_id, with_trades=True)
         except SleeperNotFoundError:
             _LOGGER.debug("League %s has no draft %s", league.name, league.draft_id)
+            self._drafts.pop(league.league_id, None)
             return
+        self._refreshed_drafts.add(league.draft_id)
+
+    async def _async_load_draft(
+        self, league: SleeperLeague, draft_id: str, *, with_trades: bool
+    ) -> None:
+        """Request a draft and, once it has started, its picks and trades.
+
+        They are stored together or not at all: a running draft without its
+        picks would be back at the first pick, and a finished one is never
+        requested again. A malformed answer only concerns this league, so it
+        leaves the draft as it was instead of failing the whole account.
+        ``with_trades`` loads the trades before the draft has started, too.
+        """
+        picks: tuple[SleeperDraftPick, ...] | None = None
+        trades: tuple[SleeperTradedPick, ...] | None = None
+        try:
+            draft = await self.client.get_draft(draft_id)
+            started = draft.status != DRAFT_STATUS_PRE_DRAFT
+            if started:
+                picks = await self.client.get_draft_picks(draft_id)
+            if started or with_trades:
+                trades = await self.client.get_draft_traded_picks(draft_id)
+        except SleeperMalformedAnswerError as err:
+            if draft_id not in self._malformed_drafts:
+                _LOGGER.warning(
+                    "Could not read the draft of league %s: %s", league.name, err
+                )
+                self._malformed_drafts.add(draft_id)
+            return
+        if draft_id in self._malformed_drafts:
+            _LOGGER.info("The draft of league %s can be read again", league.name)
+            self._malformed_drafts.discard(draft_id)
         self._drafts[league.league_id] = draft
-        self._refreshed_drafts.add(draft.draft_id)
-        self._traded_picks[draft.draft_id] = await self.client.get_draft_traded_picks(
-            draft.draft_id
-        )
-        if draft.status == DRAFT_STATUS_COMPLETE:
-            self._draft_picks[draft.draft_id] = await self.client.get_draft_picks(
-                draft.draft_id
-            )
+        if picks is not None:
+            self._draft_picks[draft_id] = picks
+        if trades is not None:
+            self._traded_picks[draft_id] = trades
 
     async def _async_fetch_draft(
         self, league: SleeperLeague
@@ -435,20 +463,11 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         """
         if (draft := self._drafts.get(league.league_id)) is None:
             return None, (), ()
-        if draft.status != DRAFT_STATUS_COMPLETE:
-            refreshed = draft.draft_id in self._refreshed_drafts
-            self._refreshed_drafts.discard(draft.draft_id)
-            if not refreshed:
-                draft = await self.client.get_draft(draft.draft_id)
-                self._drafts[league.league_id] = draft
-            if draft.status != DRAFT_STATUS_PRE_DRAFT:
-                self._draft_picks[draft.draft_id] = await self.client.get_draft_picks(
-                    draft.draft_id
-                )
-                if not refreshed:
-                    self._traded_picks[
-                        draft.draft_id
-                    ] = await self.client.get_draft_traded_picks(draft.draft_id)
+        refreshed = draft.draft_id in self._refreshed_drafts
+        self._refreshed_drafts.discard(draft.draft_id)
+        if draft.status != DRAFT_STATUS_COMPLETE and not refreshed:
+            await self._async_load_draft(league, draft.draft_id, with_trades=False)
+            draft = self._drafts[league.league_id]
         return (
             draft,
             self._draft_picks.get(draft.draft_id, ()),

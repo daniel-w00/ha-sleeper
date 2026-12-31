@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Setup no longer fails when Sleeper returns a draft with an unassigned slot
+  ([#4](https://github.com/daniel-w00/ha-sleeper/issues/4)).
+- A draft that cannot be read no longer makes the whole account unavailable. Only that
+  league's draft sensors are affected, and a warning is logged.
+- The last picks of a finished draft are requested again if loading them failed.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added

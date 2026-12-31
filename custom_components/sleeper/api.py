@@ -28,7 +28,8 @@ Observed behaviour that the documentation does not mention:
   :meth:`SleeperDraft.slot_of`.
 - ``slot_to_roster_id`` and ``draft_order`` of a draft are ``null`` until the
   commissioner sets the order. The league's draft list omits
-  ``slot_to_roster_id``; the single draft endpoint has it.
+  ``slot_to_roster_id``; the single draft endpoint has it. The map can have
+  an empty string as a key.
 - Timestamps (``start_time``, ``last_picked``) are milliseconds since the
   epoch.
 - Player headshots are 350x254 PNG files (despite the ``.jpg`` name and
@@ -133,6 +134,10 @@ class SleeperConnectionError(SleeperError):
     """Raised when the API cannot be reached or answers with an error."""
 
 
+class SleeperMalformedAnswerError(SleeperConnectionError):
+    """Raised when the API answers with something the models cannot read."""
+
+
 class SleeperNotFoundError(SleeperError):
     """Raised when the requested resource does not exist."""
 
@@ -164,7 +169,7 @@ def _decodes_answer[**P, R](
         try:
             return await method(*args, **kwargs)
         except MALFORMED_ANSWER_ERRORS as err:
-            raise SleeperConnectionError(
+            raise SleeperMalformedAnswerError(
                 f"Unexpected answer in {method.__name__}: {err!r}"
             ) from err
 
@@ -174,6 +179,15 @@ def _decodes_answer[**P, R](
 def _str_tuple(value: list[Any] | None) -> tuple[str, ...]:
     """Convert an optional list of IDs to a tuple of strings."""
     return tuple(str(item) for item in value or ())
+
+
+def _slots(value: dict[str, Any] | None) -> dict[str, int]:
+    """Convert an optional draft slot map, leaving out unassigned entries."""
+    return {
+        str(key): int(item)
+        for key, item in (value or {}).items()
+        if key and item not in {None, ""}
+    }
 
 
 def _float(value: Any) -> float:
@@ -551,8 +565,6 @@ class SleeperDraft:
         """Build a draft from an API response object."""
         settings: dict[str, Any] = data.get("settings") or {}
         metadata: dict[str, Any] = data.get("metadata") or {}
-        draft_order: dict[str, Any] = data.get("draft_order") or {}
-        slot_to_roster_id: dict[str, Any] = data.get("slot_to_roster_id") or {}
         return cls(
             draft_id=str(data["draft_id"]),
             league_id=_optional_str(data.get("league_id")),
@@ -565,11 +577,12 @@ class SleeperDraft:
             teams=int(settings.get("teams", 0)),
             pick_timer=timedelta(seconds=int(settings.get("pick_timer", 0))),
             reversal_round=int(settings.get("reversal_round", 0)),
-            draft_order=MappingProxyType(
-                {str(key): int(value) for key, value in draft_order.items()}
-            ),
+            draft_order=MappingProxyType(_slots(data.get("draft_order"))),
             slot_to_roster_id=MappingProxyType(
-                {int(key): int(value) for key, value in slot_to_roster_id.items()}
+                {
+                    int(slot): roster_id
+                    for slot, roster_id in _slots(data.get("slot_to_roster_id")).items()
+                }
             ),
             is_autopaused=str(metadata.get("is_autopaused")).lower() == "true",
         )

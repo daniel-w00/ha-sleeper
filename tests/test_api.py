@@ -27,6 +27,7 @@ from custom_components.sleeper.api import (
     SleeperGame,
     SleeperLeague,
     SleeperLeagueUser,
+    SleeperMalformedAnswerError,
     SleeperMatchup,
     SleeperNotFoundError,
     SleeperPlayer,
@@ -165,7 +166,9 @@ async def test_malformed_answer(
     """Test an answer that is not JSON, or not of the expected shape."""
     aioclient_mock.get(f"{BASE_URL}/user/testuser", **answer)
 
-    with pytest.raises(SleeperConnectionError, match="Unexpected answer in get_user"):
+    with pytest.raises(
+        SleeperMalformedAnswerError, match="Unexpected answer in get_user"
+    ):
         await client.get_user("testuser")
 
 
@@ -663,6 +666,21 @@ async def test_get_draft(
     ]
     assert draft.round_of(25) == 3
     assert draft.pick_in_round(25) == 1
+
+
+async def test_get_draft_unassigned_slots(
+    client: SleeperClient, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Test entries without a slot, user or roster are left out."""
+    draft_json = load_json_fixture("draft_complete.json")
+    draft_json["slot_to_roster_id"] = {"1": 4, "2": None, "3": "", "": 5}
+    draft_json["draft_order"] = {TEST_USER_ID: 1, "2": None, "3": "", "": 2}
+    aioclient_mock.get(f"{BASE_URL}/draft/{DRAFT_ID}", json=draft_json)
+
+    draft = await client.get_draft(DRAFT_ID)
+
+    assert draft.slot_to_roster_id == {1: 4}
+    assert draft.draft_order == {TEST_USER_ID: 1}
 
 
 async def test_get_draft_null(

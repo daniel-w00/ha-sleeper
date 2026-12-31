@@ -4,13 +4,18 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import MagicMock, call
 
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_capture_events,
+)
 
 from custom_components.sleeper.api import (
     SleeperConnectionError,
@@ -19,6 +24,7 @@ from custom_components.sleeper.api import (
     SleeperGame,
     SleeperLeague,
     SleeperLeagueUser,
+    SleeperMalformedAnswerError,
     SleeperMatchup,
     SleeperNotFoundError,
     SleeperPlayer,
@@ -30,6 +36,7 @@ from custom_components.sleeper.api import (
 from custom_components.sleeper.const import (
     DRAFT_START_GRACE_PERIOD,
     DRAFT_UPDATE_INTERVAL,
+    EVENT_DRAFT_PICK,
     GAMES_REFRESH_INTERVAL,
     IDLE_OFFSEASON_UPDATE_INTERVAL,
     IDLE_SEASON_UPDATE_INTERVAL,
@@ -750,8 +757,8 @@ async def test_draft_requests(
         call(DRAFT_ID),
     ]
     assert mock_client.get_draft_picks.await_args_list == [
-        call(DRAFT_ID),
         call(DRAFTING_DRAFT_ID),
+        call(DRAFT_ID),
     ]
     assert mock_client.get_draft_traded_picks.await_args_list == [
         call(DRAFTING_DRAFT_ID),
@@ -815,6 +822,99 @@ async def test_draft_finishing_at_the_league_refresh(
     await async_poll(hass, freezer, LEAGUE_REFRESH_INTERVAL)
     mock_client.get_draft.assert_not_awaited()
     mock_client.get_draft_picks.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "method", ["get_draft", "get_draft_picks", "get_draft_traded_picks"]
+)
+async def test_malformed_draft_at_setup(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+    method: str,
+) -> None:
+    """Test a draft that cannot be read only costs its league the draft."""
+    request = getattr(mock_client, method)
+    working = request.side_effect
+
+    def _malformed(draft_id: str) -> Any:
+        if draft_id == DRAFTING_DRAFT_ID:
+            raise SleeperMalformedAnswerError("bad draft")
+        return working(draft_id)
+
+    request.side_effect = _malformed
+    events = async_capture_events(hass, EVENT_DRAFT_PICK)
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    coordinator: SleeperCoordinator = mock_config_entry.runtime_data
+    assert coordinator.data.leagues[PREDRAFT_LEAGUE_ID].draft is None
+    assert coordinator.data.leagues[LEAGUE_ID].draft is not None
+    assert len(coordinator.data.leagues[LEAGUE_ID].draft_picks) == 168
+
+    # It is asked for again with the league list, without another warning.
+    await async_poll(hass, freezer, LEAGUE_REFRESH_INTERVAL)
+    assert coordinator.data.leagues[PREDRAFT_LEAGUE_ID].draft is None
+    assert caplog.text.count("Could not read the draft of league Test League") == 1
+
+    request.side_effect = working
+    await async_poll(hass, freezer, LEAGUE_REFRESH_INTERVAL)
+    data = coordinator.data.leagues[PREDRAFT_LEAGUE_ID]
+    assert data.draft is not None
+    assert len(data.draft_picks) == 5
+    assert "The draft of league Test League can be read again" in caplog.text
+    # The picks made before the draft could be read are not news.
+    assert events == []
+
+
+@pytest.mark.parametrize("interval", [DRAFT_UPDATE_INTERVAL, LEAGUE_REFRESH_INTERVAL])
+async def test_malformed_draft_while_running(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+    interval: timedelta,
+) -> None:
+    """Test a known draft is kept while its picks cannot be read.
+
+    The draft finishes meanwhile. Were it stored without its picks, they
+    would never be requested again.
+    """
+    coordinator: SleeperCoordinator = init_integration.runtime_data
+    mock_client.get_draft.side_effect = lambda draft_id: replace(
+        draft_for(draft_id), status="complete"
+    )
+    mock_client.get_draft_picks.side_effect = SleeperMalformedAnswerError("bad")
+    await async_poll(hass, freezer, interval)
+
+    assert coordinator.last_update_success is True
+    data = coordinator.data.leagues[PREDRAFT_LEAGUE_ID]
+    assert data.draft_in_progress is True
+    assert len(data.draft_picks) == 5
+
+    mock_client.get_draft_picks.side_effect = lambda _: drafting_picks(60)
+    await async_poll(hass, freezer, DRAFT_UPDATE_INTERVAL)
+    data = coordinator.data.leagues[PREDRAFT_LEAGUE_ID]
+    assert data.draft_in_progress is False
+    assert len(data.draft_picks) == 60
+    assert [pick.pick_no for pick in data.new_draft_picks] == list(range(6, 61))
+
+
+async def test_draft_connection_error(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test an unreachable API still fails the update."""
+    coordinator: SleeperCoordinator = init_integration.runtime_data
+    mock_client.get_draft.side_effect = SleeperConnectionError("down")
+    await async_poll(hass, freezer, DRAFT_UPDATE_INTERVAL)
+    assert coordinator.last_update_success is False
 
 
 @pytest.mark.usefixtures("games_over")

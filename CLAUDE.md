@@ -50,7 +50,9 @@ core integration.
 - Errors: map client exceptions (`SleeperConnectionError`, `SleeperNotFoundError`) to
   `UpdateFailed` in the coordinator and to form errors in the config flow. Never let raw
   aiohttp exceptions escape `api.py`, nor decode errors: every public fetch method of the
-  client gets `@_decodes_answer`, which turns a malformed answer into a connection error.
+  client gets `@_decodes_answer`, which turns a malformed answer into a
+  `SleeperMalformedAnswerError` (a connection error). A malformed draft only costs its league
+  the draft data (`_async_load_draft`); it must not fail the update of the whole account.
 - Tests for every change: config flow paths, setup/unload, entity states via
   `hass.states`, client behaviour via `aioclient_mock`. Run `scripts/lint` and
   `scripts/test` before considering work done.
