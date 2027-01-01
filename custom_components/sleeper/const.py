@@ -7,8 +7,8 @@ DOMAIN: Final = "sleeper"
 
 DEFAULT_SPORT: Final = "nfl"
 
-# Polling. Sleeper's CDN caches every response for 60 seconds, so 60 seconds
-# is the fastest interval that can ever return new data. The coordinator
+# Polling. Sleeper's CDN caches the matchups for 60 seconds, so a faster
+# interval would hardly return newer data. The coordinator
 # switches to the live interval while a game with a starter of the account's
 # matchups is running or matchup points are changing, and falls back to the
 # idle intervals otherwise.
@@ -28,8 +28,10 @@ PROJECTIONS_REFRESH_INTERVAL: Final = timedelta(hours=1)
 GAMES_REFRESH_INTERVAL: Final = timedelta(hours=1)
 # How often the league list, league members and the user profile are reloaded.
 LEAGUE_REFRESH_INTERVAL: Final = timedelta(hours=1)
-# While a draft is running and nobody has picked for LIVE_GRACE_PERIOD.
-DRAFT_UPDATE_INTERVAL: Final = timedelta(minutes=5)
+# While a draft is running and nobody has picked for LIVE_GRACE_PERIOD. The CDN
+# hands out its copy of a draft for 5.5 minutes, the expired one included: a
+# shorter interval only ever returns the draft as of the poll before.
+DRAFT_UPDATE_INTERVAL: Final = timedelta(minutes=6)
 # A scheduled draft is started by the commissioner, often a little late. For
 # this long after the scheduled start the draft interval is used to notice it.
 DRAFT_START_GRACE_PERIOD: Final = timedelta(hours=6)

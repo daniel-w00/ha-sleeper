@@ -5,8 +5,11 @@ into a standalone PyPI package later. Keep it that way.
 
 API reference: https://docs.sleeper.com/
 The API is read-only, requires no authentication and asks for < 1000 calls/min.
-Every response is served through a CDN that caches it for 60 seconds, so
-polling any endpoint faster than that never yields newer data.
+Every response is served through a CDN that caches it: matchups and the state
+for 60 seconds, a running draft for 30, leagues, members and rosters for 300
+(measured in January 2027). For up to 5 more minutes the CDN still answers
+with the expired copy and only then fetches a new one, so a poll sees what was
+new at the poll before, unless it comes after both periods.
 
 Observed behaviour that the documentation does not mention:
 

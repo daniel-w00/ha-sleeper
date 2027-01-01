@@ -78,8 +78,9 @@ actions:
 
 Polling adapts to what is happening: every 60 seconds while a game with one of your
 matchup's starters is running or a draft is active, 15 minutes during the season and 60
-minutes off-season. Sleeper caches responses for 60 seconds, so draft triggers are meant
-for slow drafts.
+minutes off-season. When nobody has picked for half an hour, a draft is checked every 6
+minutes. Sleeper caches its responses, so live points arrive a minute or two late and draft
+triggers are meant for slow drafts.
 
 ## Known limitations
 

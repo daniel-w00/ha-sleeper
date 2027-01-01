@@ -8,7 +8,7 @@ rules:
     comment: No custom actions yet.
   appropriate-polling:
     status: done
-    comment: Adaptive interval in coordinator.py (60 s while scores change, else 15 min / 1 h); Sleeper's CDN caches responses for 60 s.
+    comment: Adaptive interval in coordinator.py (60 s while scores change, else 15 min / 1 h); Sleeper's CDN caches matchups for 60 s.
   brands:
     status: done
     comment: Placeholder icons shipped in brand/ (served by HA >= 2026.3); replace with final artwork.

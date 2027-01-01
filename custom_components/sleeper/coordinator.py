@@ -893,8 +893,8 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         repeat the event. While the games are unknown, nothing changes: the
         event comes late rather than never.
 
-        The matchup points come from a CDN that caches them for 60 seconds,
-        the state of the games does not. The points of the poll that first
+        The matchup points come from a CDN that can answer with the ones of
+        the poll before, the state of the games does not. The points of the poll that first
         sees the last game over can miss its last plays, so the matchup only
         counts as finished at the poll after that.
         """

@@ -6,6 +6,30 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Diagnostics can be downloaded when the setup failed; they contain the reason. They also
+  list leagues that could not be loaded.
+
+### Changed
+
+- A running draft in which nobody has picked for half an hour is checked every 6 instead of
+  5 minutes. Because of Sleeper's cache this finds out about a pick sooner.
+
+### Fixed
+
+- A league that cannot be loaded no longer makes the whole account unavailable or its setup
+  fail. Only that league's entities are unavailable until it is back.
+- Missing values in Sleeper's answers, such as a team without a record, no longer make the
+  account unavailable.
+- Triggers and events fire after the entities are updated. Before, an automation found the
+  previous values in them.
+- The player list download (over 10 MB) is not started again with every retry of a failed
+  setup, and an empty answer no longer removes all player names for a day.
+- The last pick of a finished draft could be missing until a restart.
+- **League status** is `unknown` instead of outdated when Sleeper reports a status the
+  integration does not know.
+
 ## [0.7.1] - 2026-12-31
 
 ### Fixed
