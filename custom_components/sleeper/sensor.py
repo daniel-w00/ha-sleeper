@@ -45,6 +45,11 @@ class SleeperLeagueSensorEntityDescription(SensorEntityDescription):
     exists_fn: Callable[[SleeperLeagueData], bool] = lambda _: True
 
 
+def _league_status(data: SleeperLeagueData) -> str | None:
+    """Return the league's status, ``None`` if the sensor has no such state."""
+    return data.league.status if data.league.status in LEAGUE_STATUSES else None
+
+
 def _roster_value(
     value_fn: Callable[[SleeperRoster], StateType],
 ) -> Callable[[SleeperLeagueData], StateType]:
@@ -282,7 +287,7 @@ LEAGUE_SENSORS: tuple[SleeperLeagueSensorEntityDescription, ...] = (
         translation_key="league_status",
         device_class=SensorDeviceClass.ENUM,
         options=list(LEAGUE_STATUSES),
-        value_fn=lambda data: data.league.status,
+        value_fn=_league_status,
         attributes_fn=lambda data: {
             "season": data.league.season,
             "num_teams": data.league.num_teams,
@@ -482,9 +487,10 @@ async def async_setup_entry(
         """
         leagues = coordinator.data.leagues
         # The sensors of a league the account left are removed with its
-        # device; forget them so they are added again should it rejoin.
+        # device; forget them so they are added again should it rejoin. A
+        # league that only failed to load keeps its sensors.
         added.difference_update(
-            [sensor for sensor in added if sensor[0] not in leagues]
+            [sensor for sensor in added if sensor[0] not in coordinator.league_ids]
         )
         new_sensors = [
             (

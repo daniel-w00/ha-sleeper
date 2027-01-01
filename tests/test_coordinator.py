@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -10,6 +11,7 @@ from unittest.mock import MagicMock, call
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant_custom_component.common import (
@@ -34,9 +36,11 @@ from custom_components.sleeper.api import (
     SleeperTradedPick,
 )
 from custom_components.sleeper.const import (
+    DOMAIN,
     DRAFT_START_GRACE_PERIOD,
     DRAFT_UPDATE_INTERVAL,
     EVENT_DRAFT_PICK,
+    EVENT_PLAYER_SCORED,
     GAMES_REFRESH_INTERVAL,
     IDLE_OFFSEASON_UPDATE_INTERVAL,
     IDLE_SEASON_UPDATE_INTERVAL,
@@ -64,6 +68,7 @@ from .conftest import (
     drafting_picks,
     games_fixture,
     matchups_for,
+    matchups_with_points,
     rosters_for,
 )
 
@@ -471,6 +476,113 @@ async def test_update_failed_and_recovery(
     assert record is not None
     assert record.state == "unknown"
     assert coordinator.data.leagues[LEAGUE_ID].my_roster is None
+
+
+def _rosters_failing_for(league_id: str) -> Callable[[str], tuple[SleeperRoster, ...]]:
+    """Return a roster request that fails for one league."""
+
+    def _rosters(requested: str) -> tuple[SleeperRoster, ...]:
+        if requested == league_id:
+            raise SleeperConnectionError("HTTP 500")
+        return rosters_for(requested)
+
+    return _rosters
+
+
+@pytest.mark.usefixtures("games_over", "no_running_draft")
+async def test_one_league_failing(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+    device_registry: dr.DeviceRegistry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test a league that fails to load leaves the others alone."""
+    coordinator: SleeperCoordinator = init_integration.runtime_data
+
+    def _state(league: str) -> str:
+        state = hass.states.get(f"sensor.{league}_record")
+        assert state is not None
+        return state.state
+
+    entities = len(hass.states.async_all("sensor"))
+    record = _state("test_league")
+    mock_client.get_rosters.side_effect = _rosters_failing_for(PREDRAFT_LEAGUE_ID)
+    await async_poll(hass, freezer, LEAGUE_REFRESH_INTERVAL)
+    assert coordinator.last_update_success is True
+    assert _state("test_league") == "unavailable"
+    assert _state("wombats_league") not in {"unavailable", "unknown"}
+    assert device_registry.async_get_device_by_identifier(
+        (DOMAIN, f"{TEST_USER_ID}_{PREDRAFT_LEAGUE_ID}"),
+        config_entry_id=init_integration.entry_id,
+    )
+    # It is retried quickly at first, but not forever.
+    assert coordinator.update_interval == LIVE_UPDATE_INTERVAL
+    await async_poll(hass, freezer, LIVE_GRACE_PERIOD)
+    assert coordinator.update_interval == IDLE_SEASON_UPDATE_INTERVAL
+    assert caplog.text.count("Could not load league Test League: HTTP 500") == 1
+
+    mock_client.get_rosters.side_effect = rosters_for
+    await async_poll(hass, freezer, IDLE_SEASON_UPDATE_INTERVAL)
+    assert _state("test_league") == record
+    assert "League Test League can be loaded again" in caplog.text
+    assert len(hass.states.async_all("sensor")) == entities
+    assert "does not generate unique IDs" not in caplog.text
+
+
+@pytest.mark.parametrize("method", ["get_league_users", "get_draft"])
+async def test_one_league_failing_at_setup(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+    method: str,
+) -> None:
+    """Test the account is set up without a failing league, which follows later."""
+    request = getattr(mock_client, method)
+    working, answer = request.side_effect, request.return_value
+
+    def _failing(requested: str) -> Any:
+        if requested in {PREDRAFT_LEAGUE_ID, DRAFTING_DRAFT_ID}:
+            raise SleeperConnectionError("HTTP 500")
+        return answer if working is None else working(requested)
+
+    request.side_effect = _failing
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    assert hass.states.get("sensor.wombats_league_record") is not None
+    assert hass.states.get("sensor.test_league_record") is None
+
+    # The next poll retries, without waiting for the hourly refresh.
+    request.side_effect = working
+    await async_poll(hass, freezer, LIVE_UPDATE_INTERVAL)
+    assert hass.states.get("sensor.test_league_record") is not None
+    assert hass.states.get("sensor.test_league_last_pick") is not None
+    data = mock_config_entry.runtime_data.data.leagues[PREDRAFT_LEAGUE_ID]
+    assert len(data.users) == 12
+
+
+async def test_play_during_a_failure(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test a play made while its league failed to load is reported later."""
+    events = async_capture_events(hass, EVENT_PLAYER_SCORED)
+    mock_client.get_rosters.side_effect = _rosters_failing_for(LEAGUE_ID)
+    await async_poll(hass, freezer, LIVE_UPDATE_INTERVAL)
+
+    mock_client.get_rosters.side_effect = rosters_for
+    mock_client.get_matchups.side_effect = lambda league_id, _: (
+        matchups_with_points({(1, "11560"): 50.0}) if league_id == LEAGUE_ID else ()
+    )
+    await async_poll(hass, freezer, LIVE_UPDATE_INTERVAL)
+    assert [event.data["player_id"] for event in events] == ["11560"]
 
 
 def test_starters_without_player_list() -> None:
@@ -910,11 +1022,53 @@ async def test_draft_connection_error(
     mock_client: MagicMock,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """Test an unreachable API still fails the update."""
+    """Test a draft that cannot be reached only fails its league."""
     coordinator: SleeperCoordinator = init_integration.runtime_data
     mock_client.get_draft.side_effect = SleeperConnectionError("down")
     await async_poll(hass, freezer, DRAFT_UPDATE_INTERVAL)
-    assert coordinator.last_update_success is False
+    assert coordinator.last_update_success is True
+    assert set(coordinator.data.leagues) == {LEAGUE_ID}
+
+
+async def test_draft_vanishing_between_refreshes(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test a running draft Sleeper drops leaves the league without a draft."""
+    coordinator: SleeperCoordinator = init_integration.runtime_data
+    mock_client.get_draft.side_effect = SleeperNotFoundError("gone")
+    await async_poll(hass, freezer, DRAFT_UPDATE_INTERVAL)
+    assert coordinator.data.leagues[PREDRAFT_LEAGUE_ID].draft is None
+    assert coordinator.data.leagues[LEAGUE_ID].draft is not None
+
+
+async def test_finished_draft_with_missing_picks(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test the last pick is asked for again when the CDN was behind with it."""
+    coordinator: SleeperCoordinator = init_integration.runtime_data
+    events = async_capture_events(hass, EVENT_DRAFT_PICK)
+    picks = drafting_picks(59)
+    mock_client.get_draft.side_effect = lambda draft_id: replace(
+        draft_for(draft_id), status="complete"
+    )
+    mock_client.get_draft_picks.side_effect = lambda _: picks
+    await async_poll(hass, freezer, DRAFT_UPDATE_INTERVAL)
+    assert len(coordinator.data.leagues[PREDRAFT_LEAGUE_ID].draft_picks) == 59
+
+    picks = drafting_picks(60)
+    await async_poll(hass, freezer, LEAGUE_REFRESH_INTERVAL)
+    assert len(coordinator.data.leagues[PREDRAFT_LEAGUE_ID].draft_picks) == 60
+    assert events[-1].data["pick_no"] == 60
+
+    mock_client.reset_mock()
+    await async_poll(hass, freezer, LEAGUE_REFRESH_INTERVAL)
+    mock_client.get_draft_picks.assert_not_awaited()
 
 
 @pytest.mark.usefixtures("games_over")
@@ -985,6 +1139,7 @@ async def test_draft_interval(
         picked if draft_id == DRAFTING_DRAFT_ID else draft_for(draft_id),
         status="complete",
     )
+    mock_client.get_draft_picks.side_effect = lambda _: drafting_picks(60)
     mock_client.reset_mock()
     await async_poll(hass, freezer, DRAFT_UPDATE_INTERVAL)
     assert coordinator.update_interval == IDLE_SEASON_UPDATE_INTERVAL

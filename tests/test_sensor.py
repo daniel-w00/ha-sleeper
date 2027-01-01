@@ -566,6 +566,27 @@ async def test_playoffs(
         assert state.state == expected, key
 
 
+async def test_unknown_league_status(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    mock_leagues: tuple[SleeperLeague, ...],
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test a status this version does not know is unknown and logged once."""
+    mock_client.get_user_leagues.return_value = tuple(
+        replace(league, status="brand_new") for league in mock_leagues
+    )
+    for _ in range(2):
+        await async_poll(hass, freezer, LEAGUE_REFRESH_INTERVAL)
+    state = hass.states.get("sensor.wombats_league_league_status")
+    assert state is not None
+    assert state.state == STATE_UNKNOWN
+    assert caplog.text.count("has the unknown status 'brand_new'") == 1
+    assert "Unexpected error" not in caplog.text
+
+
 async def test_matchup_starters_are_not_recorded(
     hass: HomeAssistant, init_integration: MockConfigEntry
 ) -> None:

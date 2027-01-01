@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import logging
 from types import MappingProxyType
@@ -54,6 +54,7 @@ from .const import (
     KICKOFF_GRACE_PERIOD,
     LEAGUE_PLAYING_STATUSES,
     LEAGUE_REFRESH_INTERVAL,
+    LEAGUE_STATUSES,
     LIVE_GRACE_PERIOD,
     LIVE_UPDATE_INTERVAL,
     NOTABLE_POINTS_DELTA,
@@ -86,6 +87,14 @@ async def _or_error[T](request: Awaitable[T]) -> T | SleeperError:
         return err
 
 
+@dataclass(frozen=True, slots=True)
+class SleeperLeagueFailure:
+    """A league whose data cannot be loaded, since when and why."""
+
+    since: datetime
+    error: SleeperError
+
+
 class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
     """Fetch data from Sleeper for one user account.
 
@@ -97,6 +106,10 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
     A league gets a new ID every season. Its device and entities are kept
     across seasons: until the league is renewed, last season's league stays,
     and the renewed league takes over its device.
+
+    A league that fails to load is left out of the data, which makes its
+    entities unavailable; the other leagues go on. Only when none can be
+    loaded the whole update fails.
     """
 
     config_entry: SleeperConfigEntry
@@ -132,8 +145,12 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         self._drafts: dict[str, SleeperDraft] = {}
         self._draft_picks: dict[str, tuple[SleeperDraftPick, ...]] = {}
         self._traded_picks: dict[str, tuple[SleeperTradedPick, ...]] = {}
-        # Drafts the league refresh of the running poll has loaded already.
-        self._refreshed_drafts: set[str] = set()
+        # Leagues whose members and draft are due for the hourly reload.
+        self._details_due: set[str] = set()
+        # league_id -> why the last poll could not load the league
+        self.league_failures: dict[str, SleeperLeagueFailure] = {}
+        # League statuses this version does not know, to log each only once.
+        self._unknown_statuses: set[str] = set()
         # Drafts whose last answer could not be read.
         self._malformed_drafts: set[str] = set()
         # draft_id -> time of the last pick, highest pick number and pick on
@@ -176,13 +193,9 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
             state = await self.client.get_sport_state()
             if self._leagues_need_refresh(now, state):
                 await self._async_refresh_leagues(now, state)
-            # One league takes three requests; fetching the leagues in
-            # parallel keeps a poll as short as its slowest league.
-            fetched = await asyncio.gather(
-                *(self._async_fetch_league(league, state) for league in self._leagues)
-            )
         except SleeperError as err:
             raise UpdateFailed(f"Error communicating with Sleeper: {err}") from err
+        fetched = await self._async_fetch_all_leagues(now, state)
         # Not before: a failed setup cancels the download, and every retry of
         # the setup would start it all over.
         if self.players.stale:
@@ -204,6 +217,11 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
                 self._async_fire_matchup_finished(data)
         return SleeperData(user=self._user, state=state, leagues=leagues)
 
+    @property
+    def league_ids(self) -> frozenset[str]:
+        """Return the account's leagues, including any that failed to load."""
+        return frozenset(league.league_id for league in self._leagues)
+
     def _leagues_need_refresh(self, now: datetime, state: SleeperSportState) -> bool:
         """Return whether the league list is missing, stale or from an old season."""
         return (
@@ -215,7 +233,11 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
     async def _async_refresh_leagues(
         self, now: datetime, state: SleeperSportState
     ) -> None:
-        """Reload the user profile, the league list and the league members."""
+        """Reload the user profile and the league list.
+
+        The members and the draft of each league follow when the poll fetches
+        the league, so that a failure only concerns that league.
+        """
         self._user, leagues = await asyncio.gather(
             self.client.get_user(self.user_id),
             self._async_fetch_leagues(state),
@@ -231,13 +253,9 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
             self._league_season = state.league_season
             self._leagues_refreshed = now
             return
-        self._refreshed_drafts.clear()
-        self._league_users = dict(
-            await asyncio.gather(
-                *(self._async_refresh_league_members(league) for league in leagues)
-            )
-        )
         self._leagues = leagues
+        self._details_due = {league.league_id for league in leagues}
+        self._warn_about_unknown_statuses()
         self._league_season = state.league_season
         self._leagues_refreshed = now
         _LOGGER.debug(
@@ -326,15 +344,26 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
                     )
         return False
 
-    async def _async_refresh_league_members(
-        self, league: SleeperLeague
-    ) -> tuple[str, tuple[SleeperLeagueUser, ...]]:
+    def _warn_about_unknown_statuses(self) -> None:
+        """Log league statuses the league status sensor has no state for."""
+        for league in self._leagues:
+            if league.status in LEAGUE_STATUSES:
+                continue
+            if league.status not in self._unknown_statuses:
+                _LOGGER.warning(
+                    "League %s has the unknown status %r, please report this",
+                    league.name,
+                    league.status,
+                )
+                self._unknown_statuses.add(league.status)
+
+    async def _async_refresh_league_details(self, league: SleeperLeague) -> None:
         """Reload the members and the draft of one league."""
-        users, _ = await asyncio.gather(
-            self.client.get_league_users(league.league_id),
-            self._async_refresh_draft(league),
+        self._league_users[league.league_id] = await self.client.get_league_users(
+            league.league_id
         )
-        return league.league_id, users
+        await self._async_refresh_draft(league)
+        self._details_due.discard(league.league_id)
 
     @callback
     def _async_schedule_player_refresh(self) -> None:
@@ -393,8 +422,9 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
     async def _async_refresh_draft(self, league: SleeperLeague) -> None:
         """Load the draft of a league with its picks and trades.
 
-        A finished draft never changes, so once it is loaded it is kept and
-        not requested again.
+        A finished draft never changes, so once all its picks are loaded it
+        is kept and not requested again. Some can be missing at first: the
+        CDN caches the draft and its picks separately.
         """
         cached = self._drafts.pop(league.league_id, None)
         if league.draft_id is None:
@@ -402,15 +432,17 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         if cached is not None and cached.draft_id == league.draft_id:
             # Also what is left should the new answer be malformed.
             self._drafts[league.league_id] = cached
-            if cached.status == DRAFT_STATUS_COMPLETE:
+            picks = self._draft_picks.get(cached.draft_id, ())
+            if (
+                cached.status == DRAFT_STATUS_COMPLETE
+                and len(picks) >= cached.total_picks
+            ):
                 return
         try:
             await self._async_load_draft(league, league.draft_id, with_trades=True)
         except SleeperNotFoundError:
             _LOGGER.debug("League %s has no draft %s", league.name, league.draft_id)
             self._drafts.pop(league.league_id, None)
-            return
-        self._refreshed_drafts.add(league.draft_id)
 
     async def _async_load_draft(
         self, league: SleeperLeague, draft_id: str, *, with_trades: bool
@@ -449,7 +481,7 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
             self._traded_picks[draft_id] = trades
 
     async def _async_fetch_draft(
-        self, league: SleeperLeague
+        self, league: SleeperLeague, *, refreshed: bool
     ) -> tuple[
         SleeperDraft | None,
         tuple[SleeperDraftPick, ...],
@@ -460,15 +492,18 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         Until the draft is complete, the draft object is reloaded every poll
         to notice when it starts, pauses and finishes. Once it has started,
         the picks and trades are reloaded too; the poll in which it turns
-        complete fetches the final picks a last time. What the league refresh
-        of the same poll has just loaded is not requested twice.
+        complete fetches the final picks a last time. ``refreshed`` tells that
+        the same poll has reloaded the draft already.
         """
         if (draft := self._drafts.get(league.league_id)) is None:
             return None, (), ()
-        refreshed = draft.draft_id in self._refreshed_drafts
-        self._refreshed_drafts.discard(draft.draft_id)
         if draft.status != DRAFT_STATUS_COMPLETE and not refreshed:
-            await self._async_load_draft(league, draft.draft_id, with_trades=False)
+            try:
+                await self._async_load_draft(league, draft.draft_id, with_trades=False)
+            except SleeperNotFoundError:
+                _LOGGER.debug("Draft %s of %s is gone", draft.draft_id, league.name)
+                del self._drafts[league.league_id]
+                return None, (), ()
             draft = self._drafts[league.league_id]
         return (
             draft,
@@ -476,10 +511,58 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
             self._traded_picks.get(draft.draft_id, ()),
         )
 
+    async def _async_fetch_all_leagues(
+        self, now: datetime, state: SleeperSportState
+    ) -> list[SleeperLeagueData]:
+        """Fetch all leagues and return the ones that could be loaded.
+
+        One league takes three requests; fetching the leagues in parallel
+        keeps a poll as short as its slowest league.
+        """
+        results = await asyncio.gather(
+            *(self._async_try_league(league, state) for league in self._leagues)
+        )
+        fetched: list[SleeperLeagueData] = []
+        failures: dict[str, SleeperLeagueFailure] = {}
+        for league, result in zip(self._leagues, results, strict=True):
+            if isinstance(result, SleeperLeagueData):
+                fetched.append(result)
+                continue
+            known = self.league_failures.get(league.league_id)
+            failures[league.league_id] = SleeperLeagueFailure(
+                since=now if known is None else known.since, error=result
+            )
+        if failures and not fetched:
+            error = next(iter(failures.values())).error
+            raise UpdateFailed(f"Error communicating with Sleeper: {error}") from error
+        for league in self._leagues:
+            failure = failures.get(league.league_id)
+            failed_before = league.league_id in self.league_failures
+            if failure is not None and not failed_before:
+                _LOGGER.warning(
+                    "Could not load league %s: %s", league.name, failure.error
+                )
+            elif failure is None and failed_before:
+                _LOGGER.info("League %s can be loaded again", league.name)
+        self.league_failures = failures
+        return fetched
+
+    async def _async_try_league(
+        self, league: SleeperLeague, state: SleeperSportState
+    ) -> SleeperLeagueData | SleeperError:
+        """Fetch the data of one league, or return why that failed."""
+        try:
+            return await self._async_fetch_league(league, state)
+        except SleeperError as err:
+            return err
+
     async def _async_fetch_league(
         self, league: SleeperLeague, state: SleeperSportState
     ) -> SleeperLeagueData:
-        """Fetch the frequently changing data of one league."""
+        """Fetch the data of one league."""
+        refreshed = league.league_id in self._details_due
+        if refreshed:
+            await self._async_refresh_league_details(league)
         rosters = await self.client.get_rosters(league.league_id)
         matchups: tuple[SleeperMatchup, ...] = ()
         if (
@@ -487,7 +570,9 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
             and state.season_type in SCORING_SEASON_TYPES
         ):
             matchups = await self.client.get_matchups(league.league_id, state.week)
-        draft, draft_picks, traded_picks = await self._async_fetch_draft(league)
+        draft, draft_picks, traded_picks = await self._async_fetch_draft(
+            league, refreshed=refreshed
+        )
         return SleeperLeagueData(
             league=league,
             rosters=rosters,
@@ -684,9 +769,14 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         goals and fumbles come through. Keys include the week, so a new week
         starts from scratch instead of reporting every player dropping to
         zero. The biggest change of a poll is remembered as the league's last
-        big play until the next poll with changes.
+        big play until the next poll with changes. The points of a league that
+        failed to load are kept for the comparison once it is back.
         """
-        current: dict[tuple[str, int, int, str], float] = {}
+        current = {
+            key: points
+            for key, points in self._last_player_points.items()
+            if key[0] in self.league_failures
+        }
         result: dict[str, SleeperLeagueData] = {}
         for league_id, data in leagues.items():
             changes: list[SleeperPointsChange] = []
@@ -947,7 +1037,8 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         Otherwise a running draft polls at the draft interval, and a draft
         scheduled to start before the next poll pulls the poll forward too.
         Points are compared within a week, so the drop to zero when a new
-        week starts is no activity.
+        week starts is no activity. A league that failed to load, whose games
+        are unknown, is retried at the live interval for a while.
         """
         points = {
             (league_id, data.week, matchup.roster_id): matchup.points
@@ -1007,6 +1098,11 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
             for league_id, data in leagues.items()
         ):
             # One more poll for the final points.
+            interval = LIVE_UPDATE_INTERVAL
+        if any(
+            now - failure.since < LIVE_GRACE_PERIOD
+            for failure in self.league_failures.values()
+        ):
             interval = LIVE_UPDATE_INTERVAL
 
         if interval != self.update_interval:
