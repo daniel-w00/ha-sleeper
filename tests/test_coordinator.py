@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, call
 
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.util import dt as dt_util
 import pytest
@@ -583,6 +583,36 @@ async def test_play_during_a_failure(
     )
     await async_poll(hass, freezer, LIVE_UPDATE_INTERVAL)
     assert [event.data["player_id"] for event in events] == ["11560"]
+
+
+async def test_events_follow_the_entities(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test an automation on an event finds the new values in the entities."""
+    seen: list[tuple[float, str]] = []
+
+    @callback
+    def _record(event: Event) -> None:
+        state = hass.states.get("sensor.wombats_league_last_big_play")
+        assert state is not None
+        seen.append((event.data["delta"], state.state))
+
+    hass.bus.async_listen(EVENT_PLAYER_SCORED, _record)
+    points = matchups_for(LEAGUE_ID, 1)[0].players_points["11560"]
+    mock_client.get_matchups.side_effect = lambda league_id, _: (
+        matchups_with_points({(1, "11560"): points + 9})
+        if league_id == LEAGUE_ID
+        else ()
+    )
+    await async_poll(hass, freezer, LIVE_UPDATE_INTERVAL)
+    assert seen == [(9.0, "9.0")]
+
+    # Writing the entities again does not repeat the event.
+    init_integration.runtime_data.async_update_listeners()
+    assert len(seen) == 1
 
 
 def test_starters_without_player_list() -> None:

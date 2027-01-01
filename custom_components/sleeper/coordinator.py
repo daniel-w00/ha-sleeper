@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import logging
 from types import MappingProxyType
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, Any, override
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import ATTR_DEVICE_ID
@@ -170,6 +170,8 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         # league_id -> week of a matchup that was over for the first time at the
         # last poll; its event waits for the final points of the next one
         self._matchup_finishing: dict[str, int] = {}
+        # Bus events of the running poll, fired once the entities are written.
+        self._pending_events: list[tuple[str, dict[str, Any]]] = []
         # The running background download of the player list, if any.
         self._players_refresh: asyncio.Task[None] | None = None
         # Whether the last attempt to load projections and games failed.
@@ -211,11 +213,29 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         leagues = self._detect_points_changes(leagues)
         leagues = self._detect_new_picks(leagues)
         for data in leagues.values():
-            self._async_fire_scoring_events(data)
-            self._async_fire_draft_events(data)
+            self._queue_scoring_events(data)
+            self._queue_draft_events(data)
             if data.league.league_id in finished:
-                self._async_fire_matchup_finished(data)
+                self._queue_matchup_finished(data)
         return SleeperData(user=self._user, state=state, leagues=leagues)
+
+    @callback
+    def _queue_event(self, event_type: str, data: dict[str, Any]) -> None:
+        """Fire a bus event once the entities are written."""
+        self._pending_events.append((event_type, data))
+
+    @callback
+    @override
+    def async_update_listeners(self) -> None:
+        """Write the entities, then fire the events of the poll.
+
+        In this order an automation that runs on an event finds the values
+        that go with it in the entities, not the ones of the poll before.
+        """
+        super().async_update_listeners()
+        events, self._pending_events = self._pending_events, []
+        for event_type, data in events:
+            self.hass.bus.async_fire(event_type, data)
 
     @property
     def league_ids(self) -> frozenset[str]:
@@ -826,8 +846,8 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         return result
 
     @callback
-    def _async_fire_scoring_events(self, data: SleeperLeagueData) -> None:
-        """Fire one bus event per notable points change of a league.
+    def _queue_scoring_events(self, data: SleeperLeagueData) -> None:
+        """Queue one bus event per notable points change of a league.
 
         The league device's ID is included so the events show up on the
         device's activity feed; logbook.py renders them.
@@ -841,7 +861,7 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         matchup_id = data.my_matchup.matchup_id if data.my_matchup else None
         for change in data.points_changes:
             player = change.player
-            self.hass.bus.async_fire(
+            self._queue_event(
                 EVENT_PLAYER_SCORED,
                 {
                     ATTR_DEVICE_ID: device.id if device else None,
@@ -896,8 +916,8 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         return confirmed
 
     @callback
-    def _async_fire_matchup_finished(self, data: SleeperLeagueData) -> None:
-        """Fire the event for the end of the account's matchup."""
+    def _queue_matchup_finished(self, data: SleeperLeagueData) -> None:
+        """Queue the event for the end of the account's matchup."""
         mine, theirs = data.my_matchup, data.opponent_matchup
         if TYPE_CHECKING:
             assert mine is not None
@@ -907,7 +927,7 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
             league_device_identifier(self.user_id, league_id),
             config_entry_id=self.config_entry.entry_id,
         )
-        self.hass.bus.async_fire(
+        self._queue_event(
             EVENT_MATCHUP_FINISHED,
             {
                 ATTR_DEVICE_ID: device.id if device else None,
@@ -950,8 +970,8 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         return result
 
     @callback
-    def _async_fire_draft_events(self, data: SleeperLeagueData) -> None:
-        """Fire one event per new draft pick and one when the clock moves on.
+    def _queue_draft_events(self, data: SleeperLeagueData) -> None:
+        """Queue one event per new draft pick and one when the clock moves on.
 
         The on-the-clock event fires whenever another pick comes up, for
         every team, with ``is_mine`` telling whether it is the account's
@@ -980,7 +1000,7 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         }
         for pick in data.new_draft_picks:
             user = data.user_for_roster_id(pick.roster_id)
-            self.hass.bus.async_fire(
+            self._queue_event(
                 EVENT_DRAFT_PICK,
                 {
                     **common,
@@ -1003,7 +1023,7 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         if on_the_clock is None or current == previous:
             return
         deadline = data.pick_deadline
-        self.hass.bus.async_fire(
+        self._queue_event(
             EVENT_DRAFT_ON_THE_CLOCK,
             {
                 **common,
