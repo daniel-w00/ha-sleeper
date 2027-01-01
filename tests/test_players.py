@@ -15,7 +15,10 @@ from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.sleeper.api import SleeperConnectionError
+from custom_components.sleeper.api import (
+    SleeperConnectionError,
+    SleeperMalformedAnswerError,
+)
 from custom_components.sleeper.const import (
     DOMAIN,
     IDLE_SEASON_UPDATE_INTERVAL,
@@ -208,6 +211,45 @@ async def test_unexpected_download_failure_waits_too(
     await players.async_refresh_if_stale()
     assert mock_client.get_players.await_count == 2
     assert not players.stale
+
+
+async def test_empty_answer_keeps_the_list(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test an unreadable daily refresh keeps the names and is retried hourly."""
+    players = init_integration.runtime_data.players
+    mock_client.get_players.side_effect = SleeperMalformedAnswerError("empty")
+    await async_poll(hass, freezer, PLAYERS_MAX_AGE)
+    assert mock_client.get_players.await_count == 2
+    assert players.name("11560") == "Caleb Williams"
+
+    await async_poll(hass, freezer, IDLE_SEASON_UPDATE_INTERVAL)
+    assert mock_client.get_players.await_count == 2
+    await async_poll(hass, freezer, PLAYERS_RETRY_INTERVAL)
+    assert mock_client.get_players.await_count == 3
+
+
+async def test_no_download_while_the_setup_fails(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+) -> None:
+    """Test a setup that fails does not start the download, a later one does."""
+    mock_client.get_sport_state.side_effect = SleeperConnectionError("down")
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+    mock_client.get_players.assert_not_awaited()
+
+    mock_client.get_sport_state.side_effect = None
+    await hass.config_entries.async_reload(mock_config_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    mock_client.get_players.assert_awaited_once()
 
 
 async def test_setup_does_not_wait_for_the_download(

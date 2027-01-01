@@ -993,14 +993,18 @@ class SleeperClient:
 
         The response is over 10 MB. Sleeper asks for this call to be made at
         most once per day; callers must cache the result. Decoding happens in
-        the default executor so the event loop is not blocked.
+        the default executor so the event loop is not blocked. An empty list
+        is an error, so that it does not replace a good copy for a day.
         """
         text = await self._get_text(
             f"players/{self._sport}?active=true", request_timeout=PLAYERS_TIMEOUT
         )
-        return await asyncio.get_running_loop().run_in_executor(
+        players = await asyncio.get_running_loop().run_in_executor(
             None, _parse_players, text
         )
+        if not players:
+            raise SleeperMalformedAnswerError("The player list is empty")
+        return players
 
     @_decodes_answer
     async def get_matchups(

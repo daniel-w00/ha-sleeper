@@ -562,15 +562,17 @@ async def test_get_players(
     assert SleeperPlayer.from_json(caleb.as_dict()) == caleb
 
 
-async def test_get_players_null(
-    client: SleeperClient, aioclient_mock: AiohttpClientMocker
+@pytest.mark.parametrize("text", ["null", "{}"])
+async def test_get_players_empty(
+    client: SleeperClient, aioclient_mock: AiohttpClientMocker, text: str
 ) -> None:
-    """Test a null player list is empty."""
+    """Test an empty player list is an error, not a list without players."""
     aioclient_mock.get(
-        f"{BASE_URL}/players/nfl?active=true", text="null", headers=JSON_HEADERS
+        f"{BASE_URL}/players/nfl?active=true", text=text, headers=JSON_HEADERS
     )
 
-    assert await client.get_players() == {}
+    with pytest.raises(SleeperMalformedAnswerError, match="empty"):
+        await client.get_players()
 
 
 def test_player_picture_url() -> None:

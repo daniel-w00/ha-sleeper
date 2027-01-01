@@ -172,8 +172,6 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
     async def _async_update_data(self) -> SleeperData:
         """Fetch the latest data from Sleeper."""
         now = dt_util.utcnow()
-        if self.players.stale:
-            self._async_schedule_player_refresh()
         try:
             state = await self.client.get_sport_state()
             if self._leagues_need_refresh(now, state):
@@ -185,6 +183,10 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
             )
         except SleeperError as err:
             raise UpdateFailed(f"Error communicating with Sleeper: {err}") from err
+        # Not before: a failed setup cancels the download, and every retry of
+        # the setup would start it all over.
+        if self.players.stale:
+            self._async_schedule_player_refresh()
         leagues = await self._async_add_projections(
             now, state, {data.league.league_id: data for data in fetched}
         )
