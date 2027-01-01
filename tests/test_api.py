@@ -316,6 +316,48 @@ def test_league_scoring_type(rec: float | None, scoring_type: str) -> None:
     assert league.roster_positions == ()
 
 
+def test_null_values() -> None:
+    """Test null counts like a missing value, whatever Sleeper leaves out."""
+    league = SleeperLeague.from_json(
+        {
+            "league_id": "7",
+            "name": None,
+            "status": None,
+            "season": "2026",
+            "sport": "nfl",
+            "total_rosters": 10,
+            "settings": {
+                "num_teams": None,
+                "waiver_type": None,
+                "waiver_budget": None,
+            },
+        }
+    )
+    assert league.name == "League 7"
+    assert league.status == ""
+    assert league.num_teams == 10
+    assert league.waiver_type == WAIVER_TYPE_ROLLING
+    assert league.waiver_budget == 0
+
+    settings = ("wins", "losses", "ties", "waiver_budget_used", "total_moves")
+    points = ("fpts", "fpts_decimal", "fpts_against", "fpts_against_decimal")
+    roster = SleeperRoster.from_json(
+        {
+            "roster_id": 1,
+            "league_id": "7",
+            "settings": dict.fromkeys((*settings, *points)),
+        }
+    )
+    assert roster.record == "0-0"
+    assert roster.points_for == 0
+    assert roster.points_against == 0
+    assert roster.waiver_budget_used == 0
+    assert roster.total_moves == 0
+
+    member = SleeperLeagueUser.from_json({"user_id": "9", "display_name": None})
+    assert member.name == "User 9"
+
+
 async def test_get_league(
     client: SleeperClient, aioclient_mock: AiohttpClientMocker
 ) -> None:
@@ -695,7 +737,7 @@ async def test_get_draft_null(
         await client.get_draft("0")
 
 
-def _draft(**settings: int | str) -> SleeperDraft:
+def _draft(**settings: int | str | None) -> SleeperDraft:
     """Build a 4-team draft with the given type and settings."""
     draft_type = settings.pop("type", "snake")
     return SleeperDraft.from_json(
@@ -708,6 +750,12 @@ def _draft(**settings: int | str) -> SleeperDraft:
             "metadata": {"is_autopaused": "true"},
         }
     )
+
+
+def test_draft_without_teams() -> None:
+    """Test a draft whose rounds cannot be told is malformed."""
+    with pytest.raises(ValueError, match="without teams"):
+        _draft(teams=None)
 
 
 def test_draft_pick_order() -> None:
@@ -729,7 +777,6 @@ def test_draft_pick_order() -> None:
     linear = _draft(type="linear")
     assert [linear.slot_of(pick_no) for pick_no in range(1, 9)] == [1, 2, 3, 4] * 2
     assert _draft(type="auction").slot_of(1) is None
-    assert _draft(teams=0).slot_of(1) is None
     assert snake.is_autopaused is True
     assert snake.start_time is None
     assert snake.draft_order == {}

@@ -276,18 +276,19 @@ class SleeperLeague:
         """Build a league from an API response object."""
         settings: dict[str, Any] = data.get("settings") or {}
         scoring: dict[str, Any] = data.get("scoring_settings") or {}
+        total_rosters = _int(data.get("total_rosters"))
         return cls(
             league_id=str(data["league_id"]),
-            name=data["name"],
-            status=data["status"],
+            name=data.get("name") or f"League {data['league_id']}",
+            status=data.get("status") or "",
             season=str(data["season"]),
             sport=data["sport"],
-            total_rosters=int(data["total_rosters"]),
-            num_teams=int(settings.get("num_teams", data["total_rosters"])),
+            total_rosters=total_rosters,
+            num_teams=_int(settings.get("num_teams"), total_rosters),
             playoff_week_start=_optional_int(settings.get("playoff_week_start")),
             playoff_teams=_optional_int(settings.get("playoff_teams")),
-            waiver_type=int(settings.get("waiver_type", WAIVER_TYPE_ROLLING)),
-            waiver_budget=int(settings.get("waiver_budget", 0)),
+            waiver_type=_int(settings.get("waiver_type"), WAIVER_TYPE_ROLLING),
+            waiver_budget=_int(settings.get("waiver_budget")),
             scoring_type=_scoring_type(scoring.get("rec")),
             scoring_settings=MappingProxyType(
                 {
@@ -360,14 +361,14 @@ class SleeperRoster:
             starters=_str_tuple(data.get("starters")),
             reserve=_str_tuple(data.get("reserve")),
             taxi=_str_tuple(data.get("taxi")),
-            wins=int(settings.get("wins", 0)),
-            losses=int(settings.get("losses", 0)),
-            ties=int(settings.get("ties", 0)),
+            wins=_int(settings.get("wins")),
+            losses=_int(settings.get("losses")),
+            ties=_int(settings.get("ties")),
             points_for=_points(settings, "fpts"),
             points_against=_points(settings, "fpts_against"),
             waiver_position=_optional_int(settings.get("waiver_position")),
-            waiver_budget_used=int(settings.get("waiver_budget_used", 0)),
-            total_moves=int(settings.get("total_moves", 0)),
+            waiver_budget_used=_int(settings.get("waiver_budget_used")),
+            total_moves=_int(settings.get("total_moves")),
         )
 
     def is_managed_by(self, user_id: str) -> bool:
@@ -402,7 +403,7 @@ class SleeperLeagueUser:
         team_avatar = metadata.get("avatar")
         return cls(
             user_id=str(data["user_id"]),
-            display_name=data["display_name"],
+            display_name=data.get("display_name") or f"User {data['user_id']}",
             avatar=data.get("avatar"),
             team_name=team_name.strip() if team_name else None,
             # Other managers control this value. Pictures they upload are on
@@ -565,6 +566,9 @@ class SleeperDraft:
         """Build a draft from an API response object."""
         settings: dict[str, Any] = data.get("settings") or {}
         metadata: dict[str, Any] = data.get("metadata") or {}
+        if (teams := _int(settings.get("teams"))) < 1:
+            # Rounds and turns cannot be told without the number of teams.
+            raise ValueError("draft without teams")
         return cls(
             draft_id=str(data["draft_id"]),
             league_id=_optional_str(data.get("league_id")),
@@ -573,10 +577,10 @@ class SleeperDraft:
             season=str(data["season"]),
             start_time=_timestamp(data.get("start_time")),
             last_picked=_timestamp(data.get("last_picked")),
-            rounds=int(settings.get("rounds", 0)),
-            teams=int(settings.get("teams", 0)),
-            pick_timer=timedelta(seconds=int(settings.get("pick_timer", 0))),
-            reversal_round=int(settings.get("reversal_round", 0)),
+            rounds=_int(settings.get("rounds")),
+            teams=teams,
+            pick_timer=timedelta(seconds=_int(settings.get("pick_timer"))),
+            reversal_round=_int(settings.get("reversal_round")),
             draft_order=MappingProxyType(_slots(data.get("draft_order"))),
             slot_to_roster_id=MappingProxyType(
                 {
@@ -607,7 +611,7 @@ class SleeperDraft:
         draft even rounds run backwards; from ``reversal_round`` on, the
         direction of every round is flipped.
         """
-        if self.type == DRAFT_TYPE_AUCTION or self.teams < 1:
+        if self.type == DRAFT_TYPE_AUCTION:
             return None
         round_no = self.round_of(pick_no)
         position = self.pick_in_round(pick_no)
@@ -809,13 +813,18 @@ def _optional_int(value: Any) -> int | None:
     return None if value is None else int(value)
 
 
+def _int(value: Any, default: int = 0) -> int:
+    """Return the value as an int, or the default if it is missing or null."""
+    return default if value is None else int(value)
+
+
 def _points(settings: dict[str, Any], key: str) -> float:
     """Combine Sleeper's integer/decimal point pair into a float.
 
     Sleeper stores points as ``fpts`` (whole points) and ``fpts_decimal``
     (hundredths); the same pattern is used for ``fpts_against``.
     """
-    return int(settings.get(key, 0)) + int(settings.get(f"{key}_decimal", 0)) / 100
+    return _int(settings.get(key)) + _int(settings.get(f"{key}_decimal")) / 100
 
 
 def _scoring_type(points_per_reception: Any) -> str:
