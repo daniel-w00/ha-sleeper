@@ -488,7 +488,7 @@ async def async_setup_entry(
         leagues = coordinator.data.leagues
         # The sensors of a league the account left are removed with its
         # device; forget them so they are added again should it rejoin. A
-        # league that only failed to load keeps its sensors.
+        # league that failed to load or is disabled keeps its sensors.
         added.difference_update(
             [sensor for sensor in added if sensor[0] not in coordinator.league_ids]
         )

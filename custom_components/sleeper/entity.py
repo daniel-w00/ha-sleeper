@@ -37,7 +37,8 @@ class SleeperLeagueEntity(SleeperEntity):
     """Base class for entities that belong to one league of one account.
 
     The entity becomes unavailable when the league is not in the
-    coordinator data: it failed to load, or the account left it.
+    coordinator data: it failed to load, its device was disabled, or the
+    account left it.
     """
 
     def __init__(self, coordinator: SleeperCoordinator, league_id: str) -> None:

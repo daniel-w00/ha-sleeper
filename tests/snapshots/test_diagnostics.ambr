@@ -1,6 +1,7 @@
 # serializer version: 1
 # name: test_diagnostics
   dict({
+    'disabled_leagues': 0,
     'last_exception': None,
     'last_update_success': True,
     'league_failures': list([

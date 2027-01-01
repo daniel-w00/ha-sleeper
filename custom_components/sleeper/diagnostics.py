@@ -45,6 +45,7 @@ async def async_get_config_entry_diagnostics(
             "last_exception": (
                 None if exception is None else _without_ids(repr(exception))
             ),
+            "disabled_leagues": len(coordinator.disabled_leagues),
             "league_failures": [
                 {
                     "since": failure.since.isoformat(),

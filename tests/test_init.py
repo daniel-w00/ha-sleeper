@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from unittest.mock import MagicMock
+from datetime import timedelta
+from unittest.mock import MagicMock, call
 
 from freezegun.api import FrozenDateTimeFactory
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import RELOAD_AFTER_UPDATE_DELAY, ConfigEntryState
 from homeassistant.const import CONF_USERNAME, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_capture_events,
+)
 
 from custom_components.sleeper.api import (
     SleeperConnectionError,
@@ -20,12 +24,24 @@ from custom_components.sleeper.api import (
 )
 from custom_components.sleeper.const import (
     DOMAIN,
+    EVENT_DRAFT_ON_THE_CLOCK,
+    EVENT_DRAFT_PICK,
+    EVENT_MATCHUP_FINISHED,
     IDLE_SEASON_UPDATE_INTERVAL,
     LEAGUE_REFRESH_INTERVAL,
 )
 from custom_components.sleeper.coordinator import league_device_identifier
 
-from .conftest import LEAGUE_ID, PREDRAFT_LEAGUE_ID, TEST_USER_ID, async_poll
+from .conftest import (
+    DRAFTING_DRAFT_ID,
+    LEAGUE_ID,
+    PREDRAFT_LEAGUE_ID,
+    TEST_USER_ID,
+    async_poll,
+    draft_picks_for,
+    drafting_picks,
+    games_fixture,
+)
 
 
 async def test_setup_and_unload(
@@ -309,6 +325,147 @@ async def test_league_carried_into_the_next_season(
     assert mock_config_entry.runtime_data.data.leagues.keys() == {RENEWED_LEAGUE_ID}
     assert hass.states.get("sensor.test_league_league_status") is None
     assert hass.states.get(entity_id) is not None
+
+
+def _set_disabled(
+    device_registry: dr.DeviceRegistry,
+    entry: MockConfigEntry,
+    league_id: str,
+    disabled_by: dr.DeviceEntryDisabler | None,
+) -> None:
+    """Disable or enable the device of a league like the user does."""
+    device = device_registry.async_get_device_by_identifier(
+        league_device_identifier(TEST_USER_ID, league_id),
+        config_entry_id=entry.entry_id,
+    )
+    assert device is not None
+    device_registry.async_update_device(device.id, disabled_by=disabled_by)
+
+
+async def test_disabled_league(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    device_registry: dr.DeviceRegistry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test a league with a disabled device is left alone until it is enabled."""
+    entity_id = "sensor.test_league_last_pick"
+    picks = async_capture_events(hass, EVENT_DRAFT_PICK)
+    _set_disabled(
+        device_registry,
+        init_integration,
+        PREDRAFT_LEAGUE_ID,
+        dr.DeviceEntryDisabler.USER,
+    )
+    await hass.async_block_till_done()
+    mock_client.reset_mock()
+    mock_client.get_draft_picks.side_effect = lambda draft_id: (
+        drafting_picks(9)
+        if draft_id == DRAFTING_DRAFT_ID
+        else draft_picks_for(draft_id)
+    )
+    await async_poll(hass, freezer, LEAGUE_REFRESH_INTERVAL)
+
+    # Nothing is requested for it, the other league goes on.
+    assert mock_client.get_rosters.await_args_list == [call(LEAGUE_ID)]
+    assert mock_client.get_league_users.await_args_list == [call(LEAGUE_ID)]
+    mock_client.get_draft.assert_not_awaited()
+    coordinator = init_integration.runtime_data
+    assert coordinator.data.leagues.keys() == {LEAGUE_ID}
+    assert coordinator.disabled_leagues == {PREDRAFT_LEAGUE_ID}
+    assert hass.states.get(entity_id) is None
+    assert hass.states.get("sensor.wombats_league_record") is not None
+
+    # A restart does not bring it back.
+    await hass.config_entries.async_reload(init_integration.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(entity_id) is None
+
+    # Enabled again, Home Assistant reloads the entry after 30 seconds. The
+    # picks made meanwhile are not news.
+    _set_disabled(device_registry, init_integration, PREDRAFT_LEAGUE_ID, None)
+    await hass.async_block_till_done()
+    await async_poll(hass, freezer, timedelta(seconds=RELOAD_AFTER_UPDATE_DELAY + 1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert init_integration.runtime_data.data.leagues.keys() == {
+        LEAGUE_ID,
+        PREDRAFT_LEAGUE_ID,
+    }
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.attributes["pick_no"] == 9
+    assert picks == []
+
+
+async def test_league_enabled_between_two_polls(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    device_registry: dr.DeviceRegistry,
+) -> None:
+    """Test a poll before the reload does not report what was missed either."""
+    coordinator = init_integration.runtime_data
+    events = [
+        async_capture_events(hass, event)
+        for event in (
+            EVENT_DRAFT_PICK,
+            EVENT_DRAFT_ON_THE_CLOCK,
+            EVENT_MATCHUP_FINISHED,
+        )
+    ]
+    for league_id in (LEAGUE_ID, PREDRAFT_LEAGUE_ID):
+        _set_disabled(
+            device_registry,
+            init_integration,
+            league_id,
+            dr.DeviceEntryDisabler.USER,
+        )
+    await coordinator.async_refresh()
+    # An account without any enabled league is fine, too.
+    assert coordinator.last_update_success is True
+    assert coordinator.data.leagues == {}
+
+    mock_client.get_draft_picks.side_effect = lambda draft_id: (
+        drafting_picks(9)
+        if draft_id == DRAFTING_DRAFT_ID
+        else draft_picks_for(draft_id)
+    )
+    mock_client.get_games.return_value = tuple(
+        replace(game, status="complete") for game in games_fixture()
+    )
+    for league_id in (LEAGUE_ID, PREDRAFT_LEAGUE_ID):
+        _set_disabled(device_registry, init_integration, league_id, None)
+    await coordinator.async_refresh()
+    await coordinator.async_refresh()
+    assert coordinator.data.leagues.keys() == {LEAGUE_ID, PREDRAFT_LEAGUE_ID}
+    assert events == [[], [], []]
+
+
+async def test_disabled_league_stays_disabled_when_renewed(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    mock_leagues: tuple[SleeperLeague, ...],
+    device_registry: dr.DeviceRegistry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test the next season of a disabled league is not followed either."""
+    _set_disabled(
+        device_registry, init_integration, LEAGUE_ID, dr.DeviceEntryDisabler.USER
+    )
+    renewed = replace(
+        mock_leagues[1], league_id=RENEWED_LEAGUE_ID, previous_league_id=LEAGUE_ID
+    )
+    mock_client.get_user_leagues.return_value = (mock_leagues[0], renewed)
+    await async_poll(hass, freezer, LEAGUE_REFRESH_INTERVAL)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    coordinator = init_integration.runtime_data
+    assert coordinator.league_ids == {PREDRAFT_LEAGUE_ID, RENEWED_LEAGUE_ID}
+    assert coordinator.disabled_leagues == {RENEWED_LEAGUE_ID}
+    assert coordinator.data.leagues.keys() == {PREDRAFT_LEAGUE_ID}
+    assert hass.states.get("sensor.wombats_league_record") is None
 
 
 async def test_renewed_league_with_a_device_of_its_own(

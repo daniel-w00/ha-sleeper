@@ -75,6 +75,10 @@ core integration.
   league (`previous_league_id`), reloading the entry when that happens at runtime. Do not
   key anything persistent on a league ID without handling this hand-over.
 
+- A league whose device the user disabled is not followed (`disabled_leagues`): this is the
+  way to opt out of a league, there is no league picker on purpose. Home Assistant reloads the
+  entry when the device is enabled again.
+
 - The account device has no entities. The NFL week/season/season type sensors were removed
   on 2026-09-15 (sport-wide, duplicated per account, available as attributes); `__init__.py`
   deletes their registry entries on setup. Sport-wide data, if phase 2 adds any (trending

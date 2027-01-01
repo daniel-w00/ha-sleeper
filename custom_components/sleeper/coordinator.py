@@ -110,6 +110,9 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
     A league that fails to load is left out of the data, which makes its
     entities unavailable; the other leagues go on. Only when none can be
     loaded the whole update fails.
+
+    A league whose device the user disabled is not fetched at all, so it
+    fires no events and does not affect the update interval.
     """
 
     config_entry: SleeperConfigEntry
@@ -149,6 +152,8 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         self._details_due: set[str] = set()
         # league_id -> why the last poll could not load the league
         self.league_failures: dict[str, SleeperLeagueFailure] = {}
+        # Leagues the last poll skipped because their device is disabled.
+        self.disabled_leagues: frozenset[str] = frozenset()
         # League statuses this version does not know, to log each only once.
         self._unknown_statuses: set[str] = set()
         # Drafts whose last answer could not be read.
@@ -239,7 +244,7 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
 
     @property
     def league_ids(self) -> frozenset[str]:
-        """Return the account's leagues, including any that failed to load."""
+        """Return the account's leagues, also the failing and disabled ones."""
         return frozenset(league.league_id for league in self._leagues)
 
     def _leagues_need_refresh(self, now: datetime, state: SleeperSportState) -> bool:
@@ -534,17 +539,23 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
     async def _async_fetch_all_leagues(
         self, now: datetime, state: SleeperSportState
     ) -> list[SleeperLeagueData]:
-        """Fetch all leagues and return the ones that could be loaded.
+        """Fetch the enabled leagues and return the ones that could be loaded.
 
         One league takes three requests; fetching the leagues in parallel
         keeps a poll as short as its slowest league.
         """
+        self._async_update_disabled_leagues()
+        leagues = [
+            league
+            for league in self._leagues
+            if league.league_id not in self.disabled_leagues
+        ]
         results = await asyncio.gather(
-            *(self._async_try_league(league, state) for league in self._leagues)
+            *(self._async_try_league(league, state) for league in leagues)
         )
         fetched: list[SleeperLeagueData] = []
         failures: dict[str, SleeperLeagueFailure] = {}
-        for league, result in zip(self._leagues, results, strict=True):
+        for league, result in zip(leagues, results, strict=True):
             if isinstance(result, SleeperLeagueData):
                 fetched.append(result)
                 continue
@@ -555,7 +566,7 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         if failures and not fetched:
             error = next(iter(failures.values())).error
             raise UpdateFailed(f"Error communicating with Sleeper: {error}") from error
-        for league in self._leagues:
+        for league in leagues:
             failure = failures.get(league.league_id)
             failed_before = league.league_id in self.league_failures
             if failure is not None and not failed_before:
@@ -566,6 +577,31 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
                 _LOGGER.info("League %s can be loaded again", league.name)
         self.league_failures = failures
         return fetched
+
+    @callback
+    def _async_update_disabled_leagues(self) -> None:
+        """Find the leagues whose device the user disabled.
+
+        What the last poll knew about them is forgotten. Otherwise everything
+        that happened meanwhile would be reported once they are enabled again.
+        """
+        device_registry = dr.async_get(self.hass)
+        disabled: set[str] = set()
+        for league in self._leagues:
+            device = device_registry.async_get_device_by_identifier(
+                league_device_identifier(self.user_id, league.league_id),
+                config_entry_id=self.config_entry.entry_id,
+            )
+            if device is None or device.disabled_by is not dr.DeviceEntryDisabler.USER:
+                continue
+            disabled.add(league.league_id)
+            self._matchup_finished.pop(league.league_id, None)
+            self._matchup_finishing.pop(league.league_id, None)
+            if (draft := self._drafts.get(league.league_id)) is not None:
+                self._last_picked.pop(draft.draft_id, None)
+                self._last_pick_no.pop(draft.draft_id, None)
+                self._last_on_the_clock.pop(draft.draft_id, None)
+        self.disabled_leagues = frozenset(disabled)
 
     async def _async_try_league(
         self, league: SleeperLeague, state: SleeperSportState

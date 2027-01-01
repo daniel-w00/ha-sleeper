@@ -25,9 +25,13 @@ Or add `https://github.com/daniel-w00/ha-sleeper` as a custom repository (catego
 **Settings → Devices & services → Add integration → Sleeper**, then enter your username.
 Add the integration once per account you want to follow.
 
-All leagues of the current season are added automatically, each as its own device. Disable
-a league's device if you don't want it. When the commissioner renews a league for the next
-season, the new league takes over the existing device and entities.
+All leagues of the current season are added automatically, each as its own device; a league
+you join later follows within about an hour. When the commissioner renews a league for the
+next season, the new league takes over the existing device and entities.
+
+To stop following a league, disable its device (device page → three-dot menu → **Disable**).
+Its data is then no longer requested and its triggers don't fire. Enable the device to get
+the league back; that takes about half a minute.
 
 ## Entities
 

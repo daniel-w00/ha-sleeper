@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Disabling a league's device now stops following the league: its data is not requested any
+  more and its triggers and events don't fire. Before, this only removed the entities.
+
 ## [0.7.2] - 2027-01-01
 
 ### Added
