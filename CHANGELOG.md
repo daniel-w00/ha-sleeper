@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.3] - 2027-01-01
+
 ### Changed
 
 - Disabling a league's device now stops following the league: its data is not requested any
@@ -205,7 +207,8 @@ All notable changes to this project are documented here. The format follows
 - Development environment (uv venv pinned to Home Assistant 2026.9.2), tests, and CI with
   hassfest and HACS validation.
 
-[Unreleased]: https://github.com/daniel-w00/ha-sleeper/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/daniel-w00/ha-sleeper/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/daniel-w00/ha-sleeper/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/daniel-w00/ha-sleeper/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/daniel-w00/ha-sleeper/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/daniel-w00/ha-sleeper/compare/v0.6.1...v0.7.0
