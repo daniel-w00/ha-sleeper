@@ -8,6 +8,8 @@
     ]),
     'leagues': list([
       dict({
+        'chop_margin': None,
+        'chop_status': None,
         'draft': dict({
           'picks': 5,
           'rounds': 15,
@@ -17,6 +19,7 @@
           'type': 'snake',
         }),
         'has_own_roster': True,
+        'is_chopped': False,
         'league_id': '**REDACTED**',
         'matchup_games': list([
         ]),
@@ -27,6 +30,7 @@
         'num_teams': 4,
         'opponent_matchup': None,
         'opponent_outlook': None,
+        'projected_chop_margin': None,
         'projections': 18,
         'roster_positions': list([
           'QB',
@@ -48,12 +52,17 @@
         'rosters': 4,
         'scoring_type': 'ppr',
         'season': '2026',
+        'season_type': 'regular',
         'status': 'pre_draft',
+        'teams_left': 4,
+        'teams_to_chop': None,
         'waiver_type': 0,
         'week': 1,
         'win_probability': None,
       }),
       dict({
+        'chop_margin': None,
+        'chop_status': None,
         'draft': dict({
           'picks': 168,
           'rounds': 14,
@@ -63,6 +72,7 @@
           'type': 'snake',
         }),
         'has_own_roster': True,
+        'is_chopped': False,
         'league_id': '**REDACTED**',
         'matchup_games': list([
           dict({
@@ -199,6 +209,7 @@
           'remaining': 26.72,
           'yet_to_play': 2,
         }),
+        'projected_chop_margin': None,
         'projections': 18,
         'roster_positions': list([
           'QB',
@@ -219,7 +230,10 @@
         'rosters': 12,
         'scoring_type': 'half_ppr',
         'season': '2026',
+        'season_type': 'regular',
         'status': 'in_season',
+        'teams_left': 12,
+        'teams_to_chop': None,
         'waiver_type': 2,
         'week': 1,
         'win_probability': 98.7,

@@ -6,6 +6,31 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Playoff leagues, the leagues Sleeper runs during the NFL playoffs, are added like all
+  others, both **Playoff Points** and **Playoff Chopped**.
+- Chopped leagues have the sensors **Chop status** (`alive`, `chopped` or `champion`),
+  **Lead over the chop** and **Projected lead over the chop**. The lead is how many points
+  your team is ahead of the one it has to beat to stay in; below zero it would be chopped.
+
+### Changed
+
+- **Rank** in a chopped league puts the teams that are out last, in the order they were
+  chopped. Before, a team that was out could be ahead of one still in.
+- While a game with a starter of any team still in is running, a chopped league is updated
+  every 60 seconds.
+
+### Removed
+
+- Chopped leagues no longer have the sensors about an opponent (Record, Points against,
+  Opponent, Opponent points, Opponent projected points and Win probability). They never had
+  a useful value there and are removed with the update.
+
+### Fixed
+
+- Placeholder games in the schedule of the NFL playoffs could hide the real game of a team.
+
 ## [0.7.3] - 2027-01-01
 
 ### Changed

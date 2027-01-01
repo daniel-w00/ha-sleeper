@@ -43,17 +43,39 @@ SCORING_SEASON_TYPES: Final = frozenset({"regular", "post"})
 # "in_season" to "post_season" when its playoffs start.
 LEAGUE_PLAYING_STATUSES: Final = frozenset({"in_season", "post_season"})
 
+LEAGUE_STATUS_COMPLETE: Final = "complete"
+
 # Entity option lists; the enum sensors translate these states.
 LEAGUE_STATUSES: Final = (
     "pre_draft",
     "drafting",
     "in_season",
     "post_season",
-    "complete",
+    LEAGUE_STATUS_COMPLETE,
 )
 
 # State of the opponent sensor in a week the account's team does not play.
 OPPONENT_BYE: Final = "bye"
+
+# States of the chop status sensor.
+CHOP_STATUS_ALIVE: Final = "alive"
+CHOP_STATUS_CHOPPED: Final = "chopped"
+CHOP_STATUS_CHAMPION: Final = "champion"
+CHOP_STATUSES: Final = (CHOP_STATUS_ALIVE, CHOP_STATUS_CHOPPED, CHOP_STATUS_CHAMPION)
+
+# A chopped league loses one team a week. Chopped playoff leagues only have
+# four rounds: by league size, how many teams are left after each of them.
+# https://support.sleeper.com/en/articles/19072912-introduction-to-playoff-leagues
+PLAYOFF_CHOP_SURVIVORS: Final = {
+    5: (4, 3, 2, 1),
+    6: (5, 4, 2, 1),
+    7: (5, 4, 2, 1),
+    8: (5, 4, 2, 1),
+    9: (6, 4, 2, 1),
+    10: (6, 4, 2, 1),
+    11: (7, 4, 2, 1),
+    12: (8, 4, 2, 1),
+}
 
 UNIT_POINTS: Final = "pts"
 

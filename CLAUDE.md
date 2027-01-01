@@ -79,6 +79,16 @@ core integration.
   way to opt out of a league, there is no league picker on purpose. Home Assistant reloads the
   entry when the device is enabled again.
 
+- League formats: `SleeperLeague.is_chopped`, `is_playoff_league` and `is_head_to_head` decide
+  which sensors exist. Leagues without opponents must not go through `opponent_matchup`; use
+  `relevant_matchups` for everything that follows the week's games. A league only has
+  matchups while `state.season_type` equals its own `season_type`.
+
+- Playoff leagues (`season_type` `post`) are only found through GraphQL. Unconfirmed until the
+  first ones are played (Wild Card kickoff 2027-01-16): that `state.week` counts 1-4 then
+  and matches the league's matchup weeks, that Playoff Chopped sets `settings.eliminated` to
+  the round like chopped leagues do, and whether Sleeper publishes projections.
+
 - The account device has no entities. The NFL week/season/season type sensors were removed
   on 2026-09-15 (sport-wide, duplicated per account, available as attributes); `__init__.py`
   deletes their registry entries on setup. Sport-wide data, if phase 2 adds any (trending

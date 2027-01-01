@@ -23,6 +23,15 @@ Observed behaviour that the documentation does not mention:
   every roster in a week whose matchups are not set yet.
 - Roster records and season points only update once a week is finalised;
   the live points of the running week are in the matchups.
+- In a chopped league (``settings.type`` 3) the team with the lowest score of
+  a week is out. Its roster's ``settings.eliminated`` is that week, and its
+  players are gone. Every team has a ``matchup_id`` of its own, and a team
+  that is out stays in the matchups, with 0 points.
+- Playoff leagues, which are played during the NFL playoffs, have the
+  ``season_type`` ``post`` and are missing from a user's league list. Their
+  ``settings.playoff_format`` is 1 (total points, no transactions) or 2
+  (chopped), while ``settings.type`` is 0. The weeks of the NFL playoffs
+  count from 1 to 4.
 - User and league ``avatar`` fields are image IDs on Sleeper's CDN. A team
   picture a manager uploaded for one league is a full URL in the league
   member's ``metadata.avatar``; most managers never set one.
@@ -41,8 +50,9 @@ Observed behaviour that the documentation does not mention:
 
 Projections and the live state of the NFL games are not part of the
 documented API. They come from the GraphQL API the Sleeper app uses
-(``GRAPHQL_URL``), which answers these two queries without authentication;
-most others, including the app's matchup projections, need a login.
+(``GRAPHQL_URL``), which answers these queries without authentication; most
+others, including the app's matchup projections, need a login. The same goes
+for the list of a user's playoff leagues.
 
 - Matchup projections and win probabilities are computed by the app; the
   API only has each player's projected stat line (by Rotowire), which is
@@ -51,6 +61,9 @@ most others, including the app's matchup projections, need a login.
 - Projections count every field goal of 50+ yards as ``fgm_50p`` and have
   no ``fgmiss``, while leagues usually score ``fgm_50_59``, ``fgm_60p``
   and ``fgmiss``; see :meth:`SleeperLeague.fantasy_points`.
+- The schedule of the NFL playoffs has placeholders for games whose teams
+  were not known yet (``HOU`` at ``TBD``). They stay, as ``canceled``, next to
+  the real ones.
 - A game's clock is ``quarter_num`` (5 in overtime) and ``time_remaining``
   (``"M:SS"`` left in the quarter) in its ``metadata``.
 """
@@ -92,6 +105,14 @@ WAIVER_TYPE_ROLLING = 0
 WAIVER_TYPE_REVERSE_STANDINGS = 1
 WAIVER_TYPE_FAAB = 2
 
+# ``season_type`` of the leagues played during the NFL playoffs.
+SEASON_TYPE_REGULAR = "regular"
+SEASON_TYPE_POST = "post"
+# ``type`` value in the settings of a chopped league, and ``playoff_format``
+# value in the ones of a chopped playoff league.
+LEAGUE_TYPE_CHOPPED = 3
+PLAYOFF_FORMAT_CHOPPED = 2
+
 # Draft statuses and types.
 DRAFT_STATUS_PRE_DRAFT = "pre_draft"
 DRAFT_STATUS_DRAFTING = "drafting"
@@ -105,6 +126,7 @@ DRAFT_TYPE_AUCTION = "auction"
 GAME_STATUS_PRE_GAME = "pre_game"
 GAME_STATUS_IN_GAME = "in_game"
 GAME_STATUS_COMPLETE = "complete"
+GAME_STATUS_CANCELED = "canceled"
 QUARTERS = 4
 QUARTER_LENGTH = timedelta(minutes=15)
 
@@ -124,6 +146,15 @@ query get_games($sport: String!, $season: String!, $season_type: String!,
   scores(sport: $sport, season: $season, season_type: $season_type,
          week: $week) {
     game_id status start_time metadata
+  }
+}
+"""
+PLAYOFF_LEAGUES_QUERY = """
+query get_playoff_leagues($user_id: Snowflake!, $sport: String!,
+                          $season: String!, $season_type: String!) {
+  rosters_by_user(user_id: $user_id, sport: $sport, season: $season,
+                  season_type: $season_type) {
+    league_id
   }
 }
 """
@@ -260,6 +291,7 @@ class SleeperLeague:
     name: str
     status: str
     season: str
+    season_type: str
     sport: str
     total_rosters: int
     num_teams: int
@@ -273,6 +305,7 @@ class SleeperLeague:
     previous_league_id: str | None
     draft_id: str | None
     avatar: str | None
+    is_chopped: bool
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
@@ -280,11 +313,13 @@ class SleeperLeague:
         settings: dict[str, Any] = data.get("settings") or {}
         scoring: dict[str, Any] = data.get("scoring_settings") or {}
         total_rosters = _int(data.get("total_rosters"))
+        season_type = data.get("season_type") or SEASON_TYPE_REGULAR
         return cls(
             league_id=str(data["league_id"]),
             name=data.get("name") or f"League {data['league_id']}",
             status=data.get("status") or "",
             season=str(data["season"]),
+            season_type=season_type,
             sport=data["sport"],
             total_rosters=total_rosters,
             num_teams=_int(settings.get("num_teams"), total_rosters),
@@ -304,7 +339,30 @@ class SleeperLeague:
             previous_league_id=_optional_str(data.get("previous_league_id")),
             draft_id=_optional_str(data.get("draft_id")),
             avatar=data.get("avatar"),
+            is_chopped=_int(settings.get("type")) == LEAGUE_TYPE_CHOPPED
+            or (
+                season_type == SEASON_TYPE_POST
+                and _int(settings.get("playoff_format")) == PLAYOFF_FORMAT_CHOPPED
+            ),
         )
+
+    @property
+    def is_playoff_league(self) -> bool:
+        """Return whether the league is played during the NFL playoffs."""
+        return self.season_type == SEASON_TYPE_POST
+
+    @property
+    def is_head_to_head(self) -> bool:
+        """Return whether two teams play each other every week.
+
+        In chopped and playoff leagues every team plays against all others.
+        """
+        return not self.is_chopped and not self.is_playoff_league
+
+    @property
+    def has_waivers(self) -> bool:
+        """Return whether players can be added after the draft."""
+        return self.is_chopped or not self.is_playoff_league
 
     @property
     def avatar_url(self) -> str | None:
@@ -332,7 +390,11 @@ class SleeperLeague:
 
 @dataclass(frozen=True, slots=True)
 class SleeperRoster:
-    """One team (roster) in a league."""
+    """One team (roster) in a league.
+
+    ``eliminated`` is the week after which the team was chopped, ``None``
+    while it is still in and in leagues that do not chop teams.
+    """
 
     roster_id: int
     league_id: str
@@ -350,6 +412,7 @@ class SleeperRoster:
     waiver_position: int | None
     waiver_budget_used: int
     total_moves: int
+    eliminated: int | None
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
@@ -372,6 +435,8 @@ class SleeperRoster:
             waiver_position=_optional_int(settings.get("waiver_position")),
             waiver_budget_used=_int(settings.get("waiver_budget_used")),
             total_moves=_int(settings.get("total_moves")),
+            # Counts from week 1; a 0 would not be a week.
+            eliminated=_optional_int(settings.get("eliminated") or None),
         )
 
     def is_managed_by(self, user_id: str) -> bool:
@@ -982,6 +1047,33 @@ class SleeperClient:
         return tuple(SleeperLeague.from_json(item) for item in data)
 
     @_decodes_answer
+    async def get_user_playoff_leagues(
+        self, user_id: str, season: str
+    ) -> tuple[SleeperLeague, ...]:
+        """Fetch a user's leagues that are played during the NFL playoffs.
+
+        They are missing from the answer of ``get_user_leagues``. This finds
+        the ones in which the user has a team.
+        """
+        data = await self._graphql_list(
+            PLAYOFF_LEAGUES_QUERY,
+            "rosters_by_user",
+            {
+                "user_id": user_id,
+                "sport": self._sport,
+                "season": season,
+                "season_type": SEASON_TYPE_POST,
+            },
+        )
+        # Without duplicates, in the order of the answer.
+        league_ids = dict.fromkeys(str(item["league_id"]) for item in data)
+        return tuple(
+            await asyncio.gather(
+                *(self.get_league(league_id) for league_id in league_ids)
+            )
+        )
+
+    @_decodes_answer
     async def get_league(self, league_id: str) -> SleeperLeague:
         """Fetch a single league."""
         data = await self._get_object(f"league/{league_id}", f"League {league_id!r}")
@@ -1080,7 +1172,11 @@ class SleeperClient:
     async def get_games(
         self, season: str, season_type: str, week: int
     ) -> tuple[SleeperGame, ...]:
-        """Fetch the games of one week with their live state."""
+        """Fetch the games of one week with their live state.
+
+        Canceled games are left out: nobody plays in them, and the ones that
+        held the place of a playoff game name teams that have a real game.
+        """
         data = await self._graphql_list(
             GAMES_QUERY,
             "scores",
@@ -1091,4 +1187,5 @@ class SleeperClient:
                 "week": week,
             },
         )
-        return tuple(SleeperGame.from_json(item) for item in data)
+        games = (SleeperGame.from_json(item) for item in data)
+        return tuple(game for game in games if game.status != GAME_STATUS_CANCELED)

@@ -26,8 +26,10 @@ Or add `https://github.com/daniel-w00/ha-sleeper` as a custom repository (catego
 Add the integration once per account you want to follow.
 
 All leagues of the current season are added automatically, each as its own device; a league
-you join later follows within about an hour. When the commissioner renews a league for the
-next season, the new league takes over the existing device and entities.
+you join later follows within about an hour. This includes chopped leagues and the leagues
+Sleeper runs during the NFL playoffs (Playoff Points and Playoff Chopped). When the
+commissioner renews a league for the next season, the new league takes over the existing
+device and entities.
 
 To stop following a league, disable its device (device page → three-dot menu → **Disable**).
 Its data is then no longer requested and its triggers don't fire. Enable the device to get
@@ -47,9 +49,15 @@ Per league:
 | Win probability | Your chance to win this week's matchup, in % |
 | Opponent | Your opponent's team name, or `bye` in a week without a matchup |
 | Starters out | Starters that won't play (injury, bye, empty slot) |
+| Chop status | Chopped leagues: `alive`, `chopped` or `champion` (teams left as an attribute) |
+| Lead over the chop, Projected lead over the chop | Chopped leagues: points ahead of the team you have to beat to stay in; below zero you would be chopped |
 | Last big play | Player of the latest big play in your matchup |
 | Waiver position, Waiver budget remaining | Waiver order and FAAB budget (FAAB leagues only) |
 | Draft start, On the clock, My next pick, Last pick | Draft schedule and progress |
+
+Chopped and playoff leagues have no opponent, so they come without the sensors about one
+(Record, Points against, Win probability and the Opponent ones). Playoff Points leagues have
+no Waiver position either.
 
 Projections and win probability are calculated by the integration from Sleeper's player
 projections and your league's scoring settings, so they can differ slightly from the app.
@@ -59,7 +67,7 @@ projections and your league's scoring settings, so they can differ slightly from
 | Trigger | Fires when |
 |---|---|
 | **Player scored** | A starter in your matchup gains or loses at least 3 points (configurable) |
-| **Matchup finished** | The last game of your matchup is over (filter by win, loss or tie) |
+| **Matchup finished** | The last game of your matchup is over (filter by win, loss or tie); not in chopped and playoff leagues |
 | **On the clock** | It is your turn in a draft (or anyone's) |
 | **Draft pick made** | A pick is made in a draft |
 

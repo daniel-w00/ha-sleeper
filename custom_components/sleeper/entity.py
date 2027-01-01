@@ -8,9 +8,20 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .api import SleeperLeague
 from .const import DOMAIN
 from .coordinator import SleeperCoordinator, league_device_identifier
 from .models import SleeperLeagueData
+
+
+def _league_model(league: SleeperLeague) -> str:
+    """Return what kind of league it is, e.g. ``12-team NFL chopped league``."""
+    kinds = [f"{league.num_teams}-team {league.sport.upper()}"]
+    if league.is_playoff_league:
+        kinds.append("playoff")
+    if league.is_chopped:
+        kinds.append("chopped")
+    return " ".join((*kinds, "league"))
 
 
 class SleeperEntity(CoordinatorEntity[SleeperCoordinator]):
@@ -53,7 +64,7 @@ class SleeperLeagueEntity(SleeperEntity):
             entry_type=DeviceEntryType.SERVICE,
             manufacturer="Sleeper",
             name=league.name,
-            model=f"{league.num_teams}-team {league.sport.upper()} league",
+            model=_league_model(league),
             configuration_url=f"https://sleeper.com/leagues/{league_id}",
             # The account device is registered in async_setup_entry before
             # the platforms load, so it can always be resolved here.

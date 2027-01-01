@@ -13,8 +13,9 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE
+from homeassistant.const import PERCENTAGE, Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
 
@@ -25,7 +26,14 @@ from .api import (
     SleeperPlayer,
     SleeperRoster,
 )
-from .const import LEAGUE_STATUSES, OPPONENT_BYE, UNIT_PICKS, UNIT_POINTS
+from .const import (
+    CHOP_STATUSES,
+    DOMAIN,
+    LEAGUE_STATUSES,
+    OPPONENT_BYE,
+    UNIT_PICKS,
+    UNIT_POINTS,
+)
 from .coordinator import SleeperConfigEntry, SleeperCoordinator
 from .entity import SleeperLeagueEntity
 from .models import SleeperLeagueData, SleeperOutlook, SleeperUpcomingPick
@@ -43,6 +51,25 @@ class SleeperLeagueSensorEntityDescription(SensorEntityDescription):
     attributes_fn: Callable[[SleeperLeagueData], dict[str, Any]] | None = None
     entity_picture_fn: Callable[[SleeperLeagueData], str | None] | None = None
     exists_fn: Callable[[SleeperLeagueData], bool] = lambda _: True
+
+
+def _is_head_to_head(data: SleeperLeagueData) -> bool:
+    """Return whether the league has the sensors that are about an opponent."""
+    return data.league.is_head_to_head
+
+
+def _is_chopped(data: SleeperLeagueData) -> bool:
+    """Return whether the league has the sensors that are about the chop."""
+    return data.league.is_chopped
+
+
+def _chop_status_attributes(data: SleeperLeagueData) -> dict[str, Any]:
+    """Return how far the league has been chopped down."""
+    return {
+        "teams_left": data.teams_left,
+        "teams_to_chop": data.teams_to_chop,
+        "chopped_week": None if data.my_roster is None else data.my_roster.eliminated,
+    }
 
 
 def _league_status(data: SleeperLeagueData) -> str | None:
@@ -305,6 +332,7 @@ LEAGUE_SENSORS: tuple[SleeperLeagueSensorEntityDescription, ...] = (
     SleeperLeagueSensorEntityDescription(
         key="record",
         translation_key="record",
+        exists_fn=_is_head_to_head,
         value_fn=_roster_value(lambda roster: roster.record),
         attributes_fn=lambda data: (
             {}
@@ -332,6 +360,7 @@ LEAGUE_SENSORS: tuple[SleeperLeagueSensorEntityDescription, ...] = (
     SleeperLeagueSensorEntityDescription(
         key="points_against",
         translation_key="points_against",
+        exists_fn=_is_head_to_head,
         native_unit_of_measurement=UNIT_POINTS,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=2,
@@ -350,13 +379,16 @@ LEAGUE_SENSORS: tuple[SleeperLeagueSensorEntityDescription, ...] = (
         key="starters_out",
         translation_key="starters_out",
         value_fn=lambda data: (
-            None if data.my_roster is None else len(data.starters_out)
+            None
+            if data.my_roster is None or data.my_roster.eliminated is not None
+            else len(data.starters_out)
         ),
         attributes_fn=_starters_out_attributes,
     ),
     SleeperLeagueSensorEntityDescription(
         key="opponent_points",
         translation_key="opponent_points",
+        exists_fn=_is_head_to_head,
         native_unit_of_measurement=UNIT_POINTS,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=2,
@@ -377,6 +409,7 @@ LEAGUE_SENSORS: tuple[SleeperLeagueSensorEntityDescription, ...] = (
     SleeperLeagueSensorEntityDescription(
         key="opponent_projected_points",
         translation_key="opponent_projected_points",
+        exists_fn=_is_head_to_head,
         native_unit_of_measurement=UNIT_POINTS,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=2,
@@ -387,6 +420,7 @@ LEAGUE_SENSORS: tuple[SleeperLeagueSensorEntityDescription, ...] = (
     SleeperLeagueSensorEntityDescription(
         key="win_probability",
         translation_key="win_probability",
+        exists_fn=_is_head_to_head,
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=0,
@@ -395,9 +429,37 @@ LEAGUE_SENSORS: tuple[SleeperLeagueSensorEntityDescription, ...] = (
     SleeperLeagueSensorEntityDescription(
         key="opponent",
         translation_key="opponent",
+        exists_fn=_is_head_to_head,
         value_fn=lambda data: OPPONENT_BYE if data.on_bye else data.opponent_name,
         entity_picture_fn=_opponent_picture,
         attributes_fn=_opponent_attributes,
+    ),
+    SleeperLeagueSensorEntityDescription(
+        key="chop_status",
+        translation_key="chop_status",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(CHOP_STATUSES),
+        exists_fn=_is_chopped,
+        value_fn=lambda data: data.chop_status,
+        attributes_fn=_chop_status_attributes,
+    ),
+    SleeperLeagueSensorEntityDescription(
+        key="chop_margin",
+        translation_key="chop_margin",
+        native_unit_of_measurement=UNIT_POINTS,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        exists_fn=_is_chopped,
+        value_fn=lambda data: data.chop_margin,
+    ),
+    SleeperLeagueSensorEntityDescription(
+        key="projected_chop_margin",
+        translation_key="projected_chop_margin",
+        native_unit_of_measurement=UNIT_POINTS,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        exists_fn=_is_chopped,
+        value_fn=lambda data: data.projected_chop_margin,
     ),
     SleeperLeagueSensorEntityDescription(
         key="last_big_play",
@@ -415,6 +477,7 @@ LEAGUE_SENSORS: tuple[SleeperLeagueSensorEntityDescription, ...] = (
     SleeperLeagueSensorEntityDescription(
         key="waiver_position",
         translation_key="waiver_position",
+        exists_fn=lambda data: data.league.has_waivers,
         value_fn=_roster_value(lambda roster: roster.waiver_position),
     ),
     SleeperLeagueSensorEntityDescription(
@@ -468,6 +531,28 @@ LEAGUE_SENSORS: tuple[SleeperLeagueSensorEntityDescription, ...] = (
 )
 
 
+@callback
+def _async_remove_opponent_sensors(
+    hass: HomeAssistant, coordinator: SleeperCoordinator
+) -> None:
+    """Remove the sensors about an opponent from leagues that have none.
+
+    Versions before 0.8.0 created them for chopped leagues, too.
+    """
+    entity_registry = er.async_get(hass)
+    for league_id, data in coordinator.data.leagues.items():
+        for description in LEAGUE_SENSORS:
+            if description.exists_fn is not _is_head_to_head or _is_head_to_head(data):
+                continue
+            entity_id = entity_registry.async_get_entity_id(
+                Platform.SENSOR,
+                DOMAIN,
+                f"{coordinator.user_id}_{league_id}_{description.key}",
+            )
+            if entity_id is not None:
+                entity_registry.async_remove(entity_id)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: SleeperConfigEntry,
@@ -507,6 +592,7 @@ async def async_setup_entry(
         )
         async_add_entities(new_sensors)
 
+    _async_remove_opponent_sensors(hass, coordinator)
     _async_add_league_sensors()
     entry.async_on_unload(coordinator.async_add_listener(_async_add_league_sensors))
 

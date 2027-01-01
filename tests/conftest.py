@@ -276,6 +276,7 @@ def mock_client(
         client.get_user = AsyncMock(return_value=mock_user)
         client.get_sport_state = AsyncMock(return_value=mock_sport_state)
         client.get_user_leagues = AsyncMock(return_value=mock_leagues)
+        client.get_user_playoff_leagues = AsyncMock(return_value=())
         client.get_league_users = AsyncMock(return_value=league_users)
         client.get_rosters = AsyncMock(side_effect=rosters_for)
         client.get_matchups = AsyncMock(side_effect=matchups_for)

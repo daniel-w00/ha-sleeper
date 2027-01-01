@@ -32,9 +32,15 @@ from .api import (
     SleeperUser,
 )
 from .const import (
+    CHOP_STATUS_ALIVE,
+    CHOP_STATUS_CHAMPION,
+    CHOP_STATUS_CHOPPED,
     EMPTY_SLOT_PLAYER_ID,
+    LEAGUE_PLAYING_STATUSES,
+    LEAGUE_STATUS_COMPLETE,
     MATCHUP_MARGIN_STDDEV,
     PLAYER_STATUS_INACTIVE,
+    PLAYOFF_CHOP_SURVIVORS,
     STARTER_OUT_INJURY_STATUSES,
     STARTER_STATUS_BYE,
 )
@@ -225,11 +231,12 @@ class SleeperLeagueData:
     def my_starters(self) -> tuple[SleeperStarter, ...]:
         """Return the account's current line-up as set on the roster.
 
+        A chopped team has no line-up; Sleeper leaves it with empty slots.
         Sleeper lets you edit the line-up for the next week while the current
         week is still being played, so this can differ from
         ``matchup_starters``.
         """
-        if self.my_roster is None:
+        if self.my_roster is None or self.my_roster.eliminated is not None:
             return ()
         return self._starters(self.my_roster.starters)
 
@@ -420,12 +427,15 @@ class SleeperLeagueData:
     def standings(self) -> tuple[SleeperRoster, ...]:
         """Return the rosters ordered by Sleeper's standings tiebreak.
 
-        Win percentage (a tie counts half a win) first, then points for.
+        Win percentage (a tie counts half a win) first, then points for. In a
+        chopped league the teams that are out come last, the first one that
+        was chopped at the very end.
         """
         return tuple(
             sorted(
                 self.rosters,
                 key=lambda roster: (
+                    -math.inf if roster.eliminated is None else -roster.eliminated,
                     -(roster.wins + roster.ties / 2),
                     -roster.points_for,
                 ),
@@ -441,15 +451,20 @@ class SleeperLeagueData:
 
     @property
     def my_matchup(self) -> SleeperMatchup | None:
-        """Return the account's matchup of the week, ``None`` on a bye."""
+        """Return the account's matchup of the week, ``None`` on a bye.
+
+        Without opponents a ``matchup_id`` has no meaning, so it does not
+        have to be set. A chopped team has no matchup any more.
+        """
         if self.my_roster is None:
             return None
+        head_to_head = self.league.is_head_to_head
         return next(
             (
                 matchup
-                for matchup in self.matchups
+                for matchup in (self.matchups if head_to_head else self.field_matchups)
                 if matchup.roster_id == self.my_roster.roster_id
-                and matchup.matchup_id is not None
+                and not (head_to_head and matchup.matchup_id is None)
             ),
             None,
         )
@@ -461,7 +476,8 @@ class SleeperLeagueData:
         Before the matchups of a week are set nobody has one; that is no bye.
         """
         return (
-            self.my_roster is not None
+            self.league.is_head_to_head
+            and self.my_roster is not None
             and self.my_matchup is None
             and any(
                 matchup.roster_id == self.my_roster.roster_id
@@ -473,7 +489,7 @@ class SleeperLeagueData:
     @property
     def opponent_matchup(self) -> SleeperMatchup | None:
         """Return the other side of the account's matchup."""
-        if (mine := self.my_matchup) is None:
+        if (mine := self.my_matchup) is None or not self.league.is_head_to_head:
             return None
         return next(
             (
@@ -483,6 +499,117 @@ class SleeperLeagueData:
                 and matchup.roster_id != mine.roster_id
             ),
             None,
+        )
+
+    @property
+    def field_matchups(self) -> tuple[SleeperMatchup, ...]:
+        """Return the scores of all teams that play this week.
+
+        A team chopped this week still counts for the week. The ones chopped
+        before stay in Sleeper's list with 0 points and are left out.
+        """
+        out = {
+            roster.roster_id
+            for roster in self.rosters
+            if roster.eliminated is not None and roster.eliminated < self.week
+        }
+        return tuple(
+            matchup for matchup in self.matchups if matchup.roster_id not in out
+        )
+
+    @property
+    def relevant_matchups(self) -> tuple[SleeperMatchup, ...]:
+        """Return the matchups that decide how the account's week goes.
+
+        These are both sides of its matchup, in a chopped league all teams
+        that are still in, and in a playoff league that only adds up points
+        its own team. Nothing matters without an own matchup.
+        """
+        if (mine := self.my_matchup) is None:
+            return ()
+        if self.league.is_chopped:
+            return self.field_matchups
+        if (opponent := self.opponent_matchup) is None:
+            return (mine,)
+        return (mine, opponent)
+
+    # Chopped leagues
+
+    @property
+    def teams_left(self) -> int:
+        """Return how many teams have not been chopped."""
+        return sum(roster.eliminated is None for roster in self.rosters)
+
+    @property
+    def chop_status(self) -> str | None:
+        """Return whether the account's team is still in, out, or has won.
+
+        Unknown before the league is played and outside of chopped leagues.
+        """
+        if (
+            not self.league.is_chopped
+            or self.my_roster is None
+            or self.league.status
+            not in LEAGUE_PLAYING_STATUSES | {LEAGUE_STATUS_COMPLETE}
+        ):
+            return None
+        if self.my_roster.eliminated is not None:
+            return CHOP_STATUS_CHOPPED
+        if self.teams_left == 1 and len(self.rosters) > 1:
+            return CHOP_STATUS_CHAMPION
+        return CHOP_STATUS_ALIVE
+
+    @property
+    def teams_to_chop(self) -> int | None:
+        """Return how many teams are chopped at the end of this week.
+
+        Unknown before the week's matchups are loaded and in playoff leagues
+        of a size Sleeper has not published the numbers for.
+        """
+        if not self.league.is_chopped or not (field := self.field_matchups):
+            return None
+        if not self.league.is_playoff_league:
+            return 1
+        survivors = PLAYOFF_CHOP_SURVIVORS.get(self.league.num_teams, ())
+        if not 1 <= self.week <= len(survivors):
+            return None
+        return max(len(field) - survivors[self.week - 1], 0)
+
+    def _chop_margin(
+        self, score_fn: Callable[[SleeperMatchup], float | None]
+    ) -> float | None:
+        """Return the account's lead over the team it has to beat to stay in.
+
+        With one team to chop that is the lowest of the others, with two the
+        second lowest, and so on. Below zero the account's team is chopped.
+        """
+        if (mine := self.my_matchup) is None or not (chops := self.teams_to_chop):
+            return None
+        my_score = score_fn(mine)
+        others = [
+            score_fn(matchup)
+            for matchup in self.field_matchups
+            if matchup.roster_id != mine.roster_id
+        ]
+        known = sorted(score for score in others if score is not None)
+        if my_score is None or len(known) < len(others) or len(known) < chops:
+            return None
+        return round(my_score - known[chops - 1], 2)
+
+    @property
+    def chop_margin(self) -> float | None:
+        """Return the account's lead over the chop by the live points."""
+        return self._chop_margin(lambda matchup: matchup.score)
+
+    @property
+    def projected_chop_margin(self) -> float | None:
+        """Return the account's lead over the chop by the projected points."""
+        return self._chop_margin(
+            lambda matchup: (
+                None
+                if (outlook := self._outlook(matchup)) is None
+                else outlook.projected
+            )
         )
 
     def starter_game(self, player_id: str) -> SleeperGame | None:
@@ -502,11 +629,10 @@ class SleeperLeagueData:
 
     @property
     def matchup_games(self) -> tuple[SleeperGame, ...]:
-        """Return the games that starters on either side of the matchup play in."""
+        """Return the games that starters of the relevant matchups play in."""
         games = {
             game.game_id: game
-            for matchup in (self.my_matchup, self.opponent_matchup)
-            if matchup is not None
+            for matchup in self.relevant_matchups
             for player_id in matchup.starters
             if player_id != EMPTY_SLOT_PLAYER_ID
             and (game := self.starter_game(player_id)) is not None
@@ -541,9 +667,14 @@ class SleeperLeagueData:
         """Project where one side of the account's matchup ends the week.
 
         A projected player whose game is missing from the schedule counts as
-        not started.
+        not started. Until its games are over, a week Sleeper has no
+        projections for at all is unknown instead of projected at 0 points.
         """
         if matchup is None or self.projections is None or self.games is None:
+            return None
+        if not self.projections and any(
+            game.status != GAME_STATUS_COMPLETE for game in self.games.values()
+        ):
             return None
         remaining = projection_total = 0.0
         yet_to_play = playing = 0

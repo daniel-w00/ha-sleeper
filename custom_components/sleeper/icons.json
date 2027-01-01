@@ -40,6 +40,19 @@
       "opponent": {
         "default": "mdi:sword-cross"
       },
+      "chop_status": {
+        "default": "mdi:axe",
+        "state": {
+          "chopped": "mdi:grave-stone",
+          "champion": "mdi:trophy"
+        }
+      },
+      "chop_margin": {
+        "default": "mdi:arrow-expand-vertical"
+      },
+      "projected_chop_margin": {
+        "default": "mdi:crystal-ball"
+      },
       "last_big_play": {
         "default": "mdi:lightning-bolt"
       },

@@ -158,6 +158,31 @@
           }
         }
       },
+      "chop_status": {
+        "name": "Chop status",
+        "state": {
+          "alive": "Alive",
+          "chopped": "Chopped",
+          "champion": "Champion"
+        },
+        "state_attributes": {
+          "teams_left": {
+            "name": "Teams left"
+          },
+          "teams_to_chop": {
+            "name": "Teams chopped this week"
+          },
+          "chopped_week": {
+            "name": "Chopped in week"
+          }
+        }
+      },
+      "chop_margin": {
+        "name": "Lead over the chop"
+      },
+      "projected_chop_margin": {
+        "name": "Projected lead over the chop"
+      },
       "last_big_play": {
         "name": "Last big play",
         "state_attributes": {

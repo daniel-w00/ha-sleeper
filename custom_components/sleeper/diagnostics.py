@@ -80,6 +80,8 @@ def _league_diagnostics(data: SleeperLeagueData) -> dict[str, Any]:
         "name": league.name,
         "status": league.status,
         "season": league.season,
+        "season_type": league.season_type,
+        "is_chopped": league.is_chopped,
         "num_teams": league.num_teams,
         "scoring_type": league.scoring_type,
         "roster_positions": list(league.roster_positions),
@@ -90,6 +92,11 @@ def _league_diagnostics(data: SleeperLeagueData) -> dict[str, Any]:
         "matchups": len(data.matchups),
         "my_matchup": _matchup_diagnostics(data.my_matchup),
         "opponent_matchup": _matchup_diagnostics(data.opponent_matchup),
+        "chop_status": data.chop_status,
+        "teams_left": data.teams_left,
+        "teams_to_chop": data.teams_to_chop,
+        "chop_margin": data.chop_margin,
+        "projected_chop_margin": data.projected_chop_margin,
         "draft": (
             None
             if draft is None

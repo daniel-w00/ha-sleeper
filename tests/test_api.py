@@ -972,6 +972,78 @@ async def test_get_projections(
     }
 
 
+async def test_get_user_playoff_leagues(
+    client: SleeperClient, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Test the playoff leagues are looked up by the user's teams in them."""
+    aioclient_mock.post(
+        GRAPHQL_URL,
+        json={
+            "data": {
+                "rosters_by_user": [
+                    {"league_id": "1444738487050829824"},
+                    {"league_id": "1444738487050829824"},
+                ]
+            }
+        },
+    )
+    aioclient_mock.get(
+        f"{BASE_URL}/league/1444738487050829824",
+        json={
+            "league_id": "1444738487050829824",
+            "name": "Playoff points",
+            "status": "pre_draft",
+            "season": "2026",
+            "season_type": "post",
+            "sport": "nfl",
+            "total_rosters": 4,
+            "settings": {"num_teams": 4, "playoff_format": 1, "type": 0},
+        },
+    )
+
+    (league,) = await client.get_user_playoff_leagues(TEST_USER_ID, "2026")
+
+    assert league.name == "Playoff points"
+    assert league.is_playoff_league
+    assert not league.is_chopped
+    assert aioclient_mock.call_count == 2
+    _, _, payload, _ = aioclient_mock.mock_calls[0]
+    assert payload["variables"] == {
+        "user_id": TEST_USER_ID,
+        "sport": "nfl",
+        "season": "2026",
+        "season_type": "post",
+    }
+
+
+async def test_no_canceled_games(
+    client: SleeperClient, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Test placeholders do not hide the real games of the NFL playoffs."""
+    aioclient_mock.post(
+        GRAPHQL_URL,
+        json={
+            "data": {
+                "scores": [
+                    {
+                        "game_id": game_id,
+                        "status": status,
+                        "metadata": {"away_team": "HOU", "home_team": home_team},
+                    }
+                    for game_id, status, home_team in (
+                        ("202530128", "pre_game", "PIT"),
+                        ("202530100", "canceled", "TBD"),
+                    )
+                ]
+            }
+        },
+    )
+
+    (game,) = await client.get_games("2025", "post", 1)
+
+    assert game.teams == ("HOU", "PIT")
+
+
 async def test_get_games(
     client: SleeperClient, aioclient_mock: AiohttpClientMocker
 ) -> None:

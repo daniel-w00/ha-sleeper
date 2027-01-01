@@ -141,6 +141,8 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         self._leagues: tuple[SleeperLeague, ...] = ()
         self._league_users: dict[str, tuple[SleeperLeagueUser, ...]] = {}
         self._league_season: str | None = None
+        # Whether the last attempt to look up the playoff leagues failed.
+        self._playoff_leagues_failed = False
         self._leagues_refreshed: datetime | None = None
         # (league_id, week, roster_id) -> matchup points of the last poll
         self._last_points: dict[tuple[str, int, int], float] = {}
@@ -303,10 +305,17 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
             state.season_type in SCORING_SEASON_TYPES
             and state.season == state.league_season
         ):
-            return await self.client.get_user_leagues(self.user_id, state.league_season)
-        leagues, previous = await asyncio.gather(
+            leagues, playoff_leagues = await asyncio.gather(
+                self.client.get_user_leagues(self.user_id, state.league_season),
+                self._async_fetch_playoff_leagues(state.league_season),
+            )
+            return (*leagues, *playoff_leagues)
+        leagues, previous, playoff_leagues = await asyncio.gather(
             self.client.get_user_leagues(self.user_id, state.league_season),
             self.client.get_user_leagues(self.user_id, state.previous_league_season),
+            self._async_fetch_playoff_leagues(
+                state.league_season, state.previous_league_season
+            ),
         )
         renewed = {league.league_id for league in leagues} | {
             league.previous_league_id for league in leagues
@@ -314,7 +323,37 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         return (
             *leagues,
             *(league for league in previous if league.league_id not in renewed),
+            *playoff_leagues,
         )
+
+    async def _async_fetch_playoff_leagues(
+        self, *seasons: str
+    ) -> tuple[SleeperLeague, ...]:
+        """Fetch the leagues of some seasons that are played in the NFL playoffs.
+
+        Only the undocumented GraphQL API knows them. Should it fail, the
+        account's other leagues go on, with the playoff leagues known so far.
+        """
+        try:
+            results = await asyncio.gather(
+                *(
+                    self.client.get_user_playoff_leagues(self.user_id, season)
+                    for season in seasons
+                )
+            )
+        except SleeperError as err:
+            if not self._playoff_leagues_failed:
+                _LOGGER.warning("Could not look up the playoff leagues: %s", err)
+                self._playoff_leagues_failed = True
+            return tuple(
+                league
+                for league in self._leagues
+                if league.is_playoff_league and league.season in seasons
+            )
+        if self._playoff_leagues_failed:
+            _LOGGER.info("The playoff leagues can be looked up again")
+            self._playoff_leagues_failed = False
+        return tuple(league for leagues in results for league in leagues)
 
     @callback
     def _async_migrate_renewed_leagues(
@@ -336,7 +375,10 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         entity_registry = er.async_get(self.hass)
         entry_id = self.config_entry.entry_id
         for league in leagues:
-            if (previous_id := league.previous_league_id) is None:
+            # A playoff league made from a regular one does not replace it.
+            if (
+                previous_id := league.previous_league_id
+            ) is None or league.is_playoff_league:
                 continue
             identifier = league_device_identifier(self.user_id, league.league_id)
             device = device_registry.async_get_device_by_identifier(
@@ -426,8 +468,10 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         Removing a device also removes its entities. Without any league
         nothing is removed: an empty list at the first refresh is far more
         likely a hiccup than the account having left every league at once.
+        Nor is anything while the playoff leagues cannot be looked up, which
+        would make them look like leagues the account has left.
         """
-        if not self._leagues:
+        if not self._leagues or self._playoff_leagues_failed:
             return
         keep = {
             (DOMAIN, self.user_id),
@@ -615,7 +659,11 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
     async def _async_fetch_league(
         self, league: SleeperLeague, state: SleeperSportState
     ) -> SleeperLeagueData:
-        """Fetch the data of one league."""
+        """Fetch the data of one league.
+
+        The weeks of the regular season and the NFL playoffs both count from
+        1, so a league only has matchups in the season type it is played in.
+        """
         refreshed = league.league_id in self._details_due
         if refreshed:
             await self._async_refresh_league_details(league)
@@ -624,6 +672,7 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         if (
             league.status in LEAGUE_PLAYING_STATUSES
             and state.season_type in SCORING_SEASON_TYPES
+            and state.season_type == league.season_type
         ):
             matchups = await self.client.get_matchups(league.league_id, state.week)
         draft, draft_picks, traded_picks = await self._async_fetch_draft(
@@ -663,7 +712,7 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         Both come from Sleeper's undocumented GraphQL API, which is not
         cached, so they are kept and only requested again when they can have
         changed; see ``_games_due`` and ``_projections_due``. One request
-        covers the starters of both sides of the account's matchups in all
+        covers the starters of the matchups that matter to the account in all
         leagues. When a request fails, the poll goes on with what is kept
         (nothing, if the week's games were never loaded) and that request is
         retried on the next one; the other one's answer is used.
@@ -671,8 +720,7 @@ class SleeperCoordinator(DataUpdateCoordinator[SleeperData]):
         starters = {
             player_id
             for data in leagues.values()
-            for matchup in (data.my_matchup, data.opponent_matchup)
-            if matchup is not None
+            for matchup in data.relevant_matchups
             for player_id in matchup.starters
             if player_id != EMPTY_SLOT_PLAYER_ID
         }
