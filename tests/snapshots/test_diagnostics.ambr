@@ -3,6 +3,8 @@
   dict({
     'last_exception': None,
     'last_update_success': True,
+    'league_failures': list([
+    ]),
     'leagues': list([
       dict({
         'draft': dict({

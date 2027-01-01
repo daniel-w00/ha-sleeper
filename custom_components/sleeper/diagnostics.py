@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from homeassistant.components.diagnostics import REDACTED, async_redact_data
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 
 from .api import SleeperGame, SleeperMatchup
@@ -25,6 +26,12 @@ async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: SleeperConfigEntry
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
+    if entry.state is not ConfigEntryState.LOADED:
+        # There is no coordinator, but the reason is what a report needs.
+        return {
+            "state": entry.state.value,
+            "reason": None if entry.reason is None else _without_ids(entry.reason),
+        }
     coordinator = entry.runtime_data
     exception = coordinator.last_exception
     return async_redact_data(
@@ -36,8 +43,15 @@ async def async_get_config_entry_diagnostics(
             ),
             "last_update_success": coordinator.last_update_success,
             "last_exception": (
-                None if exception is None else ID_PATTERN.sub(REDACTED, repr(exception))
+                None if exception is None else _without_ids(repr(exception))
             ),
+            "league_failures": [
+                {
+                    "since": failure.since.isoformat(),
+                    "error": _without_ids(repr(failure.error)),
+                }
+                for failure in coordinator.league_failures.values()
+            ],
             "players": {
                 "known": coordinator.players.count,
                 "stale": coordinator.players.stale,
@@ -49,6 +63,11 @@ async def async_get_config_entry_diagnostics(
         },
         TO_REDACT,
     )
+
+
+def _without_ids(text: str) -> str:
+    """Return an error message without the IDs in it."""
+    return ID_PATTERN.sub(REDACTED, text)
 
 
 def _league_diagnostics(data: SleeperLeagueData) -> dict[str, Any]:
