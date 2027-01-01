@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-01
+
 ### Added
 
 - Playoff leagues, the leagues Sleeper runs during the NFL playoffs, are added like all
@@ -232,7 +234,8 @@ All notable changes to this project are documented here. The format follows
 - Development environment (uv venv pinned to Home Assistant 2026.9.2), tests, and CI with
   hassfest and HACS validation.
 
-[Unreleased]: https://github.com/daniel-w00/ha-sleeper/compare/v0.7.3...HEAD
+[Unreleased]: https://github.com/daniel-w00/ha-sleeper/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/daniel-w00/ha-sleeper/compare/v0.7.3...v0.8.0
 [0.7.3]: https://github.com/daniel-w00/ha-sleeper/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/daniel-w00/ha-sleeper/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/daniel-w00/ha-sleeper/compare/v0.7.0...v0.7.1
